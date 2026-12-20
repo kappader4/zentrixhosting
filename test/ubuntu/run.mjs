@@ -12,7 +12,7 @@ import AdmZip from 'adm-zip';
 if (!process.env.GITHUB_ACTIONS) { console.error('Only for GitHub Actions.'); process.exit(1); }
 const HERE = path.resolve(import.meta.dirname, '../..');
 const DATA = '/var/lib/zentrixhosting', GAMES = '/var/lib/zentrixhosting-games';
-const sh = (cmd, env = {}) => execFileSync('bash', ['-c', cmd], { encoding: 'utf8', env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'inherit'], maxBuffer: 1e8 });
+const sh = (cmd, env = {}) => execFileSync('bash', ['-c', `exec 2> >(tee /tmp/zx-stderr >&2); ${cmd}`], { encoding: 'utf8', env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'inherit'], maxBuffer: 1e8 });
 const quiet = cmd => { try { return sh(cmd + ' 2>&1').trim(); } catch (e) { return String(e.stdout || e.message).trim(); } };
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const until = async (what, fn, s = 90) => { for (let i = 0; i < s * 2; i++) { const v = await Promise.resolve().then(fn).catch(() => 0); if (v) return v; await wait(500); } throw new Error('Waited too long for ' + what); };
@@ -136,7 +136,7 @@ async function main() {
 const limit = setTimeout(() => { note('error', 'The whole test took too long'); process.exit(1); }, 25 * 60e3);
 try { await main(); } catch (e) {
   failed++;
-  note('error', e.stack + '\n' + quiet('journalctl -u zentrixhosting -u "zentrix-game@*" -u zentrix-net -u zentrix-wipe -u caddy -n 60 --no-pager').slice(-5000));
+  note('error', e.stack + '\n' + quiet('tail -c 1500 /tmp/zx-stderr') + '\n' + quiet('journalctl -u zentrixhosting -u "zentrix-game@*" -u zentrix-net -u zentrix-wipe -u caddy -n 60 --no-pager').slice(-5000));
 }
 clearTimeout(limit);
 note('notice', failed ? `${failed} checks failed` : 'All checks passed');

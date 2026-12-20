@@ -74,7 +74,7 @@ done
 if [ "$UPDATING" -eq 1 ]; then
   say "Updating ZentrixHosting"
   git -C "$APP" fetch -q --depth 1 origin "$BRANCH"
-  git -C "$APP" reset -q --hard "origin/$BRANCH"
+  git -C "$APP" reset -q --hard FETCH_HEAD
 else
   say "Downloading ZentrixHosting"
   rm -rf "$APP"
