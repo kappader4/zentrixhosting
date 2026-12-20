@@ -74,8 +74,8 @@ input[type=checkbox]:not(.tg){accent-color:var(--or);width:20px;min-height:20px;
 .ph{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:24px}
 .ph p{margin-top:8px}
 .grid{display:grid;gap:16px}
-.g3{grid-template-columns:repeat(auto-fill,minmax(270px,1fr))}
-.g2{grid-template-columns:repeat(auto-fit,minmax(280px,1fr))}
+.g3{grid-template-columns:repeat(auto-fill,minmax(min(270px,100%),1fr))}
+.g2{grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr))}
 .two{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:16px;align-items:start}
 .mt{margin-top:28px}
 .sec{margin:34px 0 14px}
