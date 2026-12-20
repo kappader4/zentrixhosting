@@ -119,7 +119,7 @@ async function main() {
   await good('POST', `${S}/command`, { command: 'attack ' + lan });
   await until('a process that stays behind', () => quiet('pgrep -u zxgame1 -f "sleep 4321"').match(/^\d/), 30);
   await good('DELETE', S, { name: 'Evil' });
-  await until('the cleanup', () => !quiet('pgrep -u zxgame1') && !fs.readdirSync(`${GAMES}/1`).length && !fs.readdirSync(DATA + '/wipe').length, 30).then(() => check('deleting leaves nothing behind', true), () => check('deleting leaves nothing behind', false, quiet(`pgrep -au zxgame1; ls -la ${GAMES}/1 ${DATA}/wipe; systemctl status zentrix-wipe.path zentrix-wipe.service --no-pager`)));
+  await until('the cleanup', () => !quiet('pgrep -u zxgame1 || true') && !fs.readdirSync(`${GAMES}/1`).length && !fs.readdirSync(DATA + '/wipe').length, 30).then(() => check('deleting leaves nothing behind', true), () => check('deleting leaves nothing behind', false, quiet(`pgrep -au zxgame1; ls -la ${GAMES}/1 ${DATA}/wipe; systemctl status zentrix-wipe.path zentrix-wipe.service --no-pager`)));
 
   console.log('--- a real Minecraft server in the freed place');
   const id2 = (await good('POST', '/api/servers', { name: 'Real', source: { type: 'forge', mc: '1.12.2' }, ram: 2, port: 25566, eula: true })).id;
