@@ -7,9 +7,9 @@ set -euo pipefail
 systemctl disable --now zentrixhosting zentrix-wipe.path 2>/dev/null || true
 systemctl stop 'zentrix-game@*.service' 2>/dev/null || true
 for n in $(seq 1 20); do systemctl disable --now "zentrix-game@$n.socket" 2>/dev/null || true; done
-systemctl disable --now zentrix-net.service 2>/dev/null || true
+systemctl disable --now zentrix-net.service zentrix-guard.timer 2>/dev/null || true
 nft delete table inet zentrix 2>/dev/null || true
-rm -f /etc/systemd/system/zentrix-net.service /etc/systemd/system/zentrix-game@.* /etc/systemd/system/zentrix-wipe.* /etc/systemd/system/zentrixhosting.service /etc/zentrixhosting.env
+rm -f /etc/systemd/system/zentrixgames.slice /etc/systemd/system/zentrix-guard.* /etc/systemd/system/zentrix-net.service /etc/systemd/system/zentrix-game@.* /etc/systemd/system/zentrix-wipe.* /etc/systemd/system/zentrixhosting.service /etc/zentrixhosting.env
 systemctl daemon-reload
 rm -rf /opt/zentrixhosting
 

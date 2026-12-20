@@ -108,7 +108,9 @@ function connect(s) {
     if (!db.data.servers.includes(s) || rt(s.id).status === 'offline') return;
     rt(s.id).players.clear();
     setStatus(s.id, 'offline');
-    addLog(s.id, '[ZentrixHosting] The helper for this server stopped');
+    let full = false;
+    try { const st = fs.statfsSync(DATA); full = st.bavail * st.bsize < 6 * 1024 ** 3; } catch { /* unknown */ }
+    addLog(s.id, full ? '[ZentrixHosting] Stopped, because the drive is almost full. Free up some space first.' : '[ZentrixHosting] The helper for this server stopped');
   };
   a.child?.on('exit', lost);
   a.ready = (async () => {

@@ -53,6 +53,7 @@ app.use('/api', (req, res, next) => {
   req.token = auth.parseCookies(req.headers.cookie)[COOKIE];
   req.user = auth.userFromToken(req.token);
   if (req.user) req.user.lastSeen = Date.now();
+  auth.limit(`api|${req.user?.id || req.ipKey}|${Math.floor(Date.now() / 60000)}`, req.user ? 1200 : 240, 1, 'Too many requests. Wait a minute.');
   // Writes must carry our header. Other sites cannot add it without a CORS preflight we never allow.
   if (req.method !== 'GET' && req.get('X-Zentrix') !== '1') return next(new HttpError(403, 'Missing request header'));
   next();
@@ -90,19 +91,35 @@ async function finishLogin(req, res, u, remember) {
   if (!mail.mailOn() && u.email) return signIn(req, res, u, remember);
   const { pass } = u;
   const t = mail.ticket({
-    kind: 'login', userId: u.id, fixed: u.emailVerified,
+    kind: 'login', userId: u.id, fixed: u.emailVerified || (u.emailOk && !!u.email),
     valid: () => db.data.users.includes(u) && u.pass === pass && !u.banned,
-    done: (q, r, email) => { if (email) confirmEmail(u, email); signIn(q, r, u, remember); },
+    done: (q, r, email) => {
+      if (email && !u.emailVerified && !u.emailOk && u.role !== 'Owner') return holdEmail(u, email, q.ipKey);
+      if (email) confirmEmail(u, email);
+      signIn(q, r, u, remember);
+    },
   });
   if (!u.email) return res.json({ ticket: t.id, needEmail: true });
   res.json(await mail.sendCode(t, u.email, req.ipKey));
 }
 /** Whoever proves they can read an address gets it. Nobody can block one by just typing it in somewhere. */
 function confirmEmail(u, email) {
-  if (db.data.users.some(x => x !== u && x.emailVerified && x.email === email)) throw new HttpError(409, 'Another account already uses that email address');
-  for (const x of db.data.users) if (x !== u && x.email === email) x.email = '';
-  Object.assign(u, { email, emailVerified: true });
+  emailFree(u, email);
+  for (const x of db.data.users) if (x !== u && x.email === email) Object.assign(x, { email: '', emailOk: false });
+  Object.assign(u, { email, emailVerified: true, emailOk: true });
+  delete u.emailAsks;
   persist();
+}
+function emailFree(u, email) {
+  if (db.data.users.some(x => x !== u && x.emailVerified && x.email === email)) throw new HttpError(409, 'Another account already uses that email address');
+}
+/** Someone with the password adds the first address to an older account. That could be a thief, so the owner decides. */
+function holdEmail(u, email, ip) {
+  emailFree(u, email);
+  const asks = (u.emailAsks || []).filter(a => a.email !== email);
+  u.emailAsks = [...asks, { email, ip, at: Date.now() }].slice(-5);
+  logActivity(`${u.username} wants to use a new email address. Confirm it under Friends & users.`);
+  throw new HttpError(403, 'Almost done. The owner of this panel now has to confirm that this address is yours. Then sign in again.');
 }
 const signupLimit = req => auth.limit(`signup|${req.ipKey}`, 10, 60);
 const notSetUp = () => { if (db.data.users.length) throw new HttpError(409, 'The panel is already set up'); };
@@ -145,12 +162,12 @@ app.post('/api/login', async (req, res) => {
 const ticketOf = req => {
   auth.limit(`ticket|${req.ipKey}`, 60, 15);
   const t = mail.find(req.body.ticket);
-  if (t.kind !== 'login' && req.user?.id !== t.userId) throw new HttpError(401, 'Please sign in');
+  if (!['login', 'register'].includes(t.kind) && req.user?.id !== t.userId) throw new HttpError(401, 'Please sign in');
   return t;
 };
 app.post('/api/code/send', async (req, res) => {
   const t = ticketOf(req);
-  let email = t.email || db.data.users.find(u => u.id === t.userId).email;
+  let email = t.email || db.data.users.find(u => u.id === t.userId)?.email;
   if (req.body.email !== undefined) {
     // Once an address is proven, a stolen password alone must not be enough to change it.
     if (t.kind !== 'login' || t.fixed) throw new HttpError(403, 'The email address of this account cannot be changed here');
@@ -192,8 +209,15 @@ app.post('/api/register', async (req, res) => {
   signupLimit(req);
   if (auth.requestsFull()) throw new HttpError(503, 'Too many people are waiting for approval. Ask the owner for an invite link.');
   const email = mail.validEmail(req.body.email);
-  const who = await auth.prepare(req.body);
-  auth.addRequest({ ...who, email, note: String(req.body.note || '').replace(/\s+/g, ' ').trim().slice(0, 100) });
+  const who = await auth.prepare(req.body, false);
+  const ask = { ...who, email, note: String(req.body.note || '').replace(/\s+/g, ' ').trim().slice(0, 100) };
+  if (mail.mailOn()) {
+    // Only people who can read their mail get a place in the queue, so made-up requests cannot fill it.
+    auth.limit(`regmail|${Math.floor(Date.now() / 36e5)}`, 40, 60, 'Too many people are registering right now. Try again later, or ask the owner for an invite link.');
+    const t = mail.ticket({ kind: 'register', userId: `reg|${email}`, fixed: true, why: 'If this was not you, ignore this email. No account is made without the code.', valid: () => db.config.registration, done: (q, r) => { auth.addRequest({ ...ask, emailVerified: true }); r.json({ pending: true }); } });
+    return res.json(await mail.sendCode(t, email, req.ipKey));
+  }
+  auth.addRequest(ask);
   // Deliberately no session: an account exists only once the owner approves it.
   res.json({ pending: true });
 });
@@ -242,7 +266,7 @@ async function samePassword(req) {
 app.post('/api/me/email', async (req, res) => {
   const u = req.user, email = mail.validEmail(req.body.email);
   await samePassword(req);
-  if (!mail.mailOn()) { Object.assign(u, { email, emailVerified: false }); persist(); return res.json({ user: auth.publicUser(u) }); }
+  if (!mail.mailOn()) { Object.assign(u, { email, emailVerified: false, emailOk: false }); persist(); return res.json({ user: auth.publicUser(u) }); }
   const { pass } = u;
   const t = mail.ticket({ kind: 'email', userId: u.id, valid: () => db.data.users.includes(u) && u.pass === pass, done: (q, r, to) => {
     const before = u.emailVerified && u.email;
@@ -494,13 +518,19 @@ app.get('/api/meta/mc', async (req, res) => res.json(await loaders.mcVersions(St
 app.get('/api/meta/loader', async (req, res) => res.json(await loaders.loaderVersions(String(req.query.type), String(req.query.mc))));
 
 /* ---------- users ---------- */
-app.get('/api/users', owner, (req, res) => res.json({ users: db.data.users.map(auth.publicUser), requests: auth.openRequests().map(({ id, username, email, note, createdAt }) => ({ id, username, email, note, createdAt })), invites: db.data.invites.filter(i => i.expires > Date.now()).map(i => ({ token: i.token, role: i.role, name: i.name, expires: i.expires })) }));
+app.get('/api/users', owner, (req, res) => res.json({ users: db.data.users.map(auth.publicUser), requests: auth.openRequests().map(({ id, username, email, emailVerified, note, createdAt }) => ({ id, username, email, emailVerified: !!emailVerified, note, createdAt, taken: db.data.users.some(u => u.username.toLowerCase() === username.toLowerCase()) })), emails: db.data.users.flatMap(u => (u.emailAsks || []).map(a => ({ id: u.id, username: u.username, ...a }))), invites: db.data.invites.filter(i => i.expires > Date.now()).map(i => ({ token: i.token, role: i.role, name: i.name, expires: i.expires })) }));
 const friendRole = role => { if (!Object.hasOwn(auth.ROLES, String(role)) || role === 'Owner') throw new HttpError(400, 'Unknown role'); return role; };
 const realServers = list => (Array.isArray(list) ? list : []).filter(id => db.data.servers.some(s => s.id === id));
 app.post('/api/requests/:id/approve', owner, (req, res) => {
   const role = friendRole(req.body.role);
-  const { username, pass, email } = auth.takeRequest(req.params.id);
+  const { pass, email, emailVerified, ...r } = auth.getRequest(req.params.id);
+  const username = req.body.username === undefined ? r.username : String(req.body.username).trim();
+  auth.validUsername(username);
+  auth.nameFree(username);
+  if (emailVerified) emailFree(null, email);
+  auth.takeRequest(req.params.id);
   const u = auth.addUser({ username, pass, email, role, servers: realServers(req.body.servers) });
+  if (emailVerified) confirmEmail(u, email);
   logActivity(`${u.username} was approved as ${u.role}`);
   res.json(auth.publicUser(u));
 });
@@ -522,6 +552,22 @@ app.delete('/api/users/:id', owner, (req, res) => {
   insights.forget(u.id);
   logActivity(`${u.username} was removed from the panel`);
   res.json({ ok: true });
+});
+/** The owner sets or confirms the address of an account. With no address, all waiting ones are declined. */
+app.post('/api/users/:id/email', owner, (req, res) => {
+  const u = db.data.users.find(x => x.id === req.params.id);
+  if (!u || u.role === 'Owner') throw new HttpError(400, 'Change your own email under My account');
+  if (req.body.email) {
+    const email = mail.validEmail(req.body.email);
+    emailFree(u, email);
+    const proven = (u.emailAsks || []).some(a => a.email === email);
+    if (email !== u.email) auth.dropSessions(u.id);
+    Object.assign(u, { email, emailOk: true, emailVerified: proven || (u.emailVerified && u.email === email) });
+    logActivity(`The email address of ${u.username} was confirmed`);
+  }
+  delete u.emailAsks;
+  persist();
+  res.json(auth.publicUser(u));
 });
 app.post('/api/users/:id/ban', owner, (req, res) => {
   const u = db.data.users.find(x => x.id === req.params.id);

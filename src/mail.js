@@ -43,6 +43,7 @@ export function ticket(t) {
   for (const [k, x] of tickets) if (x.until < Date.now()) tickets.delete(k);
   const mine = [...tickets.values()].filter(x => x.userId === t.userId);
   if (mine.length >= 10) close(mine[0]);
+  if (tickets.size >= 2000) close(tickets.values().next().value);
   const id = newToken();
   tickets.set(id, { ...t, id, until: Date.now() + LIFE, tries: 0 });
   return tickets.get(id);
@@ -61,7 +62,7 @@ export async function sendCode(t, email, ip) {
   const code = String(crypto.randomInt(1e6)).padStart(6, '0');
   Object.assign(t, { email, code: hash(t.id + code), tries: 0 });
   try {
-    await send(email, `${code} is your ${db.config.panelName} code`, `Your code is ${code}\n\nIt works for 10 minutes. Enter it only on the page where you asked for it, and never give it to anyone.\n\nIf this was not you, someone knows your password. Change it under My account.\nRequested from ${ip}`, t.mail);
+    await send(email, `${code} is your ${db.config.panelName} code`, `Your code is ${code}\n\nIt works for 10 minutes. Enter it only on the page where you asked for it, and never give it to anyone.\n\n${t.why || 'If this was not you, someone knows your password. Change it under My account.'}\nRequested from ${ip}`, t.mail);
   } catch (e) {
     console.error(`Could not send an email: ${e.message}`);
     throw new HttpError(502, t.mail ? `The mail server said no: ${String(e.response || e.message).slice(0, 300)}` : 'The code could not be sent. Try again in a minute, or ask the owner of this panel.');

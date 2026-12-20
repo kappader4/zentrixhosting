@@ -36,6 +36,7 @@ function call(method, url, body, type = 'application/json') {
 const good = async (...a) => { const r = await call(...a); assert.equal(r.s, 200, `${a[0]} ${a[1]}: ${JSON.stringify(r.d).slice(0, 300)}`); return r.d; };
 const status = async id => (await good('GET', `/api/servers/${id}`)).status;
 const power = async (id, a, want) => { await good('POST', `/api/servers/${id}/power`, { action: a }); await until(`${a} ${want}`, async () => await status(id) === want); };
+const gateway = quiet("ip -4 route show default | awk '{ print $3; exit }'");
 const lan = Object.values(os.networkInterfaces()).flat().find(i => i.family === 'IPv4' && !i.internal).address;
 
 /** Start the bad server and collect what its attack could reach. */
@@ -109,6 +110,20 @@ async function main() {
   for (const f of ['stolen.json', 'stolen/data.json', 'stolen/config.json']) { const r = await call('GET', `${S}/files/read?path=${f}`); check(`the Files tab does not follow ${f}`, r.s >= 400, JSON.stringify(r.d).slice(0, 200)); }
   const st = await good('GET', S);
   check('memory and CPU are measured', await until('stats', async () => (await good('GET', S)).mem > 0, 10).catch(() => false), JSON.stringify(st));
+
+  console.log('--- limits');
+  const asPanel = c => quiet(`runuser -u zentrix -- ${c} && echo open || echo closed`).split('\n').at(-1);
+  check('the panel cannot reach the home network', asPanel(`curl -s -m 3 -o /dev/null --interface $(ip -o route get ${gateway} | grep -oP 'dev \\K\\S+') http://${gateway}:80/`) === 'closed');
+  check('the panel still reaches the internet', asPanel('curl -s -m 10 -o /dev/null https://api.modrinth.com/') === 'open');
+  check('game servers share limited memory', /^\d+$/.test(quiet('systemctl show -P MemoryMax zentrixgames.slice')) && quiet('systemctl show -P Slice zentrix-game@1.service') === 'zentrixgames.slice');
+  const free = +quiet(`df --output=avail -B1 ${GAMES} | tail -1`);
+  sh(`fallocate -l ${free - 7 * 1024 ** 3} /ballast`);
+  await good('POST', `/api/servers/${id}/command`, { command: 'fill' });
+  check('a mod that fills the drive is stopped', await until('the guard', async () => quiet('systemctl is-active zentrix-game@1.service') !== 'active', 240).catch(() => false), quiet('df -h /; systemctl status zentrix-guard.service --no-pager'));
+  check('the panel survives a full drive', (await call('GET', '/api/state')).s === 200 && quiet('systemctl is-active zentrixhosting') === 'active');
+  check('the console says why', await until('the note', async () => { const r = await good('GET', `/api/servers/${id}`); return r.status === 'offline'; }, 20).catch(() => false));
+  sh(`rm -f /ballast ${GAMES}/1/servers/${id}/junk`);
+  await power(id, 'start', 'online');
 
   console.log('--- daily use');
   await good('PUT', `${S}/files/write?path=world/level.dat`, 'changed', 'application/octet-stream');

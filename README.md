@@ -103,7 +103,9 @@ If the mail account ever stops working and nobody can sign in, run `sudo touch /
 - Sign-in, registration and two-factor codes are rate limited. Passwords are stored as scrypt hashes and session tokens as SHA-256 hashes.
 - **Every game server runs as its own Linux user**, locked in with systemd. A malicious mod, plugin or modpack cannot read the panel's accounts, the CurseForge key, the backups or the other servers. The panel treats everything a game server sends as untrusted.
 - **Game servers cannot open connections to your home network** or to other programs on the same machine, only to the internet (over IPv4). Players can still join from both. A plugin that needs a database on this machine or on your network will not work.
-- **A malicious mod can still do harm inside its own server**: damage its world, use your internet connection, or use up CPU, memory and disk. Only install mods from sources you trust, and keep backups.
+- **A malicious mod can still do harm inside its own server**: damage its world, or use your internet connection. The panel and Ubuntu keep 1 GB of memory and go first on the CPU, and when less than 5 GB of disk space is left, the server that wrote the most is stopped. Game servers also cannot send email or UDP traffic of their own, or open floods of connections. Only install mods from sources you trust, and keep backups.
+- **The panel itself cannot open connections to your home network either.** A separate network for the server is still safer.
+- **An older account without a confirmed email** can only get one after the owner confirms it, so a stolen password is not enough to take it over.
 - **Admins can run code inside the servers they manage**, because mods, plugins and JVM flags are code. Only give Admin to people you trust.
 - With `--domain`, the panel has no open port of its own. Only Caddy reaches it, and Caddy's control port is off.
 - Without `--domain`, the panel uses plain HTTP. That is fine on your home network. Do not forward port 8080 to the internet; use `--domain` for HTTPS, or Tailscale, if you want to reach the panel from outside.

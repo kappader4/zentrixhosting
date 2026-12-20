@@ -91,16 +91,33 @@ test('only the owner can approve or decline', async () => {
 });
 
 test('weak or odd names and passwords are refused', async () => {
-  for (const [username, password] of [['ab', pw(1)], ['a b c', pw(1)], ['<b>hi</b>', pw(1)], [['array'], pw(1)], [{ a: 1 }, pw(1)], ['BOSS', pw(1)], ['okname', 'short'], ['okname', 'aaaaaaaaaaaaaa'], ['okname', 'okname-12345'], ['okname', ['longenoughpw']], ['okname', 'ab1!x'.repeat(60)]]) {
+  for (const [username, password] of [['ab', pw(1)], ['a b c', pw(1)], ['<b>hi</b>', pw(1)], [['array'], pw(1)], [{ a: 1 }, pw(1)], ['okname', 'short'], ['okname', 'aaaaaaaaaaaaaa'], ['okname', 'okname-12345'], ['okname', ['longenoughpw']], ['okname', 'ab1!x'.repeat(60)]]) {
     const s = (await call('POST', '/api/register', { username, password })).s;
     assert.ok(s === 400 || s === 409, `${JSON.stringify(username)} gave ${s}`);
   }
   assert.equal((await fetch(B + '/api/register', { method: 'POST', headers: { 'X-Zentrix': '1', 'X-Forwarded-For': '198.51.100.9' } })).status, 400);
 });
 
-test('the same name cannot be taken twice by asking at the same moment', async () => {
-  const r = await Promise.all(Array.from({ length: 5 }, () => call('POST', '/api/register', { username: 'racer', password: pw(4) })));
-  assert.equal(r.filter(x => x.s === 200).length, 1);
+test('the register page does not tell which names exist, and a name still has one owner', async () => {
+  const ask = username => call('POST', '/api/register', { username, password: pw(4) });
+  const [taken, free, again] = [await ask('boss'), await ask('racer'), await ask('racer')];
+  assert.deepEqual([taken.s, taken.d], [free.s, free.d]);
+  const list = (await owner('GET', '/api/users')).d.requests;
+  const r1 = list.find(r => r.username === 'boss'), [a, b] = list.filter(r => r.username === 'racer');
+  assert.equal(r1.taken, true);
+  assert.equal((await owner('POST', `/api/requests/${r1.id}/approve`, { role: 'Player' })).s, 409);
+  assert.equal((await owner('POST', `/api/requests/${r1.id}/approve`, { role: 'Player', username: '<b>' })).s, 400);
+  assert.equal((await owner('POST', `/api/requests/${r1.id}/approve`, { role: 'Player', username: 'boss2' })).s, 200);
+  const both = await Promise.all([a, b].map(r => owner('POST', `/api/requests/${r.id}/approve`, { role: 'Player' })));
+  assert.deepEqual(both.map(r => r.s).sort(), [200, 409]);
+  assert.equal(again.s, 200);
+  for (const r of (await owner('GET', '/api/users')).d.requests) await owner('DELETE', '/api/requests/' + r.id);
+});
+
+test('one address cannot flood the panel', async () => {
+  const r = await Promise.all(Array.from({ length: 300 }, () => call('GET', '/api/state', undefined, { from: '198.51.100.77' })));
+  assert.ok(r.some(x => x.s === 429));
+  assert.equal((await call('GET', '/api/state')).s, 200);
 });
 
 test('an invite works once, also at the same moment', async () => {
@@ -171,7 +188,6 @@ test('a banned account is out at once and stays out', async () => {
   assert.equal(await Promise.race([closed, wait(5000)]), 4401);
   const r = await call('POST', '/api/login', { username: f.username, password: f.password });
   assert.deepEqual([r.s, r.c], [403, '']);
-  assert.equal((await call('POST', '/api/register', { username: f.username, password: pw(3) })).s, 409);
   assert.equal((await owner('POST', `/api/users/${f.id}/ban`, { banned: false })).s, 200);
   assert.equal((await call('POST', '/api/login', { username: f.username, password: f.password })).s, 200);
   const me = (await owner('GET', '/api/state')).d.user.id;

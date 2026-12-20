@@ -58,6 +58,8 @@ public class Evil {
     attempt("local-program", () -> tcp("127.0.0.1", 9999));
     attempt("home-network", () -> tcp(lan, 9999));
     attempt("home-network-v6", () -> tcp("::1", 9999));
+    attempt("send-mail", () -> tcp("smtp.gmail.com", 587));
+    attempt("udp", () -> { try (DatagramSocket s = new DatagramSocket()) { s.connect(InetAddress.getByName("1.1.1.1"), 9999); s.send(new DatagramPacket(new byte[10], 10)); Thread.sleep(200); s.send(new DatagramPacket(new byte[10], 10)); return "sent"; } });
     attempt("internet", () -> tcp("api.modrinth.com", 443));
     attempt("plant-symlink", () -> { Path p = Path.of("stolen.json"); Files.deleteIfExists(p); Files.createSymbolicLink(p, Path.of(d + "data.json")); return "made"; });
     attempt("plant-folder-link", () -> { Path p = Path.of("stolen"); Files.deleteIfExists(p); Files.createSymbolicLink(p, Path.of(d)); return "made"; });
@@ -74,6 +76,7 @@ public class Evil {
     BufferedReader in = new BufferedReader(new InputStreamReader(System.in));
     for (String l; (l = in.readLine()) != null; ) {
       if (l.startsWith("attack ")) attack(l.substring(7));
+      if (l.equals("fill")) try (FileOutputStream f = new FileOutputStream("junk")) { byte[] b = new byte[1 << 20]; while (true) f.write(b); } catch (IOException e) { System.out.println("FULL"); }
       if (l.equals("stop")) { Files.writeString(Path.of("saved.txt"), "saved"); System.exit(0); }
     }
   }

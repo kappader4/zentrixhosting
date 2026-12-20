@@ -45,7 +45,7 @@ export function validUsername(username) {
   if (typeof username !== 'string' || !/^[A-Za-z0-9_.-]{3,24}$/.test(username)) throw new HttpError(400, 'Username must be 3 to 24 letters, numbers, dots, dashes or underscores');
 }
 export function nameFree(username) {
-  if ([...db.data.users, ...db.data.requests].some(u => u.username.toLowerCase() === username.toLowerCase())) throw new HttpError(409, 'That username is taken');
+  if (db.data.users.some(u => u.username.toLowerCase() === username.toLowerCase())) throw new HttpError(409, 'That username is taken');
 }
 
 /* ---------- TOTP (authenticator app codes) ---------- */
@@ -148,15 +148,15 @@ export function need(user, perm, serverId) {
 export const publicUser = u => u && ({ id: u.id, username: u.username, role: u.role, servers: u.servers, email: u.email || '', emailVerified: !!u.emailVerified, banned: u.banned || null, totp: !!u.totp, lastSeen: u.lastSeen, createdAt: u.createdAt });
 
 /** Check a new name and password and hash the password. Hashing takes time, so addUser checks the name again. */
-export async function prepare({ username, password }) {
+export async function prepare({ username, password }, free = true) {
   validUsername(username);
   validPassword(password, username);
-  nameFree(username);
+  if (free) nameFree(username);
   return { username, pass: await hashPassword(password) };
 }
 export function addUser({ username, pass, email, role, servers = [] }) {
   nameFree(username);
-  const u = { id: id(10), username, pass, email, emailVerified: false, role, servers, createdAt: Date.now(), lastSeen: null, totp: null };
+  const u = { id: id(10), username, pass, email, emailVerified: false, emailOk: true, role, servers, createdAt: Date.now(), lastSeen: null, totp: null };
   db.data.users.push(u);
   persist();
   return u;
@@ -170,15 +170,20 @@ export function openRequests() {
   return fresh;
 }
 export const requestsFull = () => openRequests().length >= MAX_REQUESTS;
-export function addRequest({ username, pass, email, note }) {
+/** Says nothing about names that are taken: the owner sees that and can pick another one when approving. */
+export function addRequest({ username, pass, email, emailVerified, note }) {
   if (requestsFull()) throw new HttpError(503, 'Too many people are waiting for approval. Ask the owner for an invite link.');
-  nameFree(username);
-  db.data.requests.push({ id: id(10), username, pass, email, note, createdAt: Date.now() });
+  if (emailVerified) db.data.requests = db.data.requests.filter(r => r.email !== email); // asking again replaces the first try
+  db.data.requests.push({ id: id(10), username, pass, email, emailVerified, note, createdAt: Date.now() });
   persist();
 }
-export function takeRequest(rid) {
+export function getRequest(rid) {
   const r = openRequests().find(x => x.id === rid);
   if (!r) throw new HttpError(404, 'That request is gone');
+  return r;
+}
+export function takeRequest(rid) {
+  const r = getRequest(rid);
   db.data.requests = db.data.requests.filter(x => x !== r);
   persist();
   return r;

@@ -229,3 +229,12 @@ a.b{color:var(--ink)}a.b.p{color:#140900}
 .tc [role=option]:hover{background:rgba(255,255,255,.05)}
 .tc [aria-selected=true]{background:rgba(255,122,26,.18);box-shadow:inset 3px 0 #ff7a1a}
 .tc p{margin:0;padding:9px 14px;color:#b4b4bc}
+/* Small movements when something opens. Parts that update by themselves stay still. */
+@keyframes in{from{opacity:0}}
+@keyframes up{from{opacity:0;transform:translateY(8px)}}
+.modal{animation:in .15s ease-out}
+.mbox{animation:up .2s ease-out}
+.toast{animation:up .2s ease-out}
+#login form{animation:up .35s ease-out}
+.b,#side a,.tg{transition:background-color .15s,border-color .15s,color .15s}
+@media(prefers-reduced-motion:reduce){.modal,.mbox,.toast,#login form{animation:none}}

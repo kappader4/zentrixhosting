@@ -98,7 +98,7 @@ test('email codes at sign-in', { timeout: 120000 }, async t => {
   /* an account from before emails, and one with a typo in it */
   p.kill(); await wait(800);
   const file = path.join(data, 'data.json'), d = JSON.parse(fs.readFileSync(file, 'utf8'));
-  delete d.users.find(u => u.username === 'kim').email;
+  for (const k of ['email', 'emailOk']) delete d.users.find(u => u.username === 'kim')[k];
   fs.writeFileSync(file, JSON.stringify(d));
   await boot();
   r = await login('kim');
@@ -113,6 +113,14 @@ test('email codes at sign-in', { timeout: 120000 }, async t => {
   refuse = false;
   const sent = await call('POST', '/api/code/send', { ticket: r.d.ticket, email: 'Kim2@example.com' });
   assert.equal(sent.d.canChange, true);
+  const held = await call('POST', '/api/code', { ticket: r.d.ticket, code: lastCode() });
+  assert.deepEqual([held.s, held.c], [403, ''], 'a stolen password is not enough to claim an old account');
+  assert.equal((await login('kim')).d.needEmail, true);
+  const ask = (await call('GET', '/api/users', undefined, boss)).d.emails[0];
+  assert.deepEqual([ask.username, ask.email], ['kim', 'kim2@example.com']);
+  assert.equal((await call('POST', `/api/users/${ask.id}/email`, { email: ask.email }, boss)).s, 200);
+  r = await login('kim');
+  assert.equal(r.d.canChange, false);
   const kim = await call('POST', '/api/code', { ticket: r.d.ticket, code: lastCode() });
   assert.deepEqual([kim.d.user.email, kim.d.user.emailVerified], ['kim2@example.com', true]);
   assert.equal('email' in (await call('GET', '/api/state')).d, false);
@@ -130,6 +138,24 @@ test('email codes at sign-in', { timeout: 120000 }, async t => {
   const half = lastCode();
   assert.equal((await call('POST', '/api/me/password', { current: pw, next: 'dummy-Pw-2-x8' }, kim.c)).s, 200);
   assert.equal((await call('POST', '/api/code', { ticket: r.d.ticket, code: half })).s, 410);
+
+  /* registering needs a working address, and says nothing about taken names */
+  const reg = (username, email) => call('POST', '/api/register', { username, password: pw, email });
+  r = await reg('boss', 'new@example.com');
+  assert.deepEqual([r.s, r.d.sentTo], [200, 'n••@example.com']);
+  const requests = async () => (await call('GET', '/api/users', undefined, boss)).d.requests;
+  assert.equal((await requests()).length, 0);
+  assert.equal((await call('POST', '/api/code/send', { ticket: r.d.ticket, email: 'other@example.com' })).s, 403);
+  const done = await call('POST', '/api/code', { ticket: r.d.ticket, code: lastCode() });
+  assert.deepEqual([done.s, done.c, done.d], [200, '', { pending: true }]);
+  const [q] = await requests();
+  assert.deepEqual([q.emailVerified, q.taken], [true, true]);
+  assert.equal((await login('new@example.com')).s, 403);
+  assert.equal((await call('POST', `/api/requests/${q.id}/approve`, { role: 'Player', username: 'newkim' }, boss)).d.emailVerified, true);
+  assert.equal((await login('new@example.com')).s, 200);
+  const n = inbox.length;
+  for (let i = 0; i < 60; i++) await reg('flood' + i, `victim${i}@example.com`);
+  assert.ok(inbox.length - n <= 40, 'the panel cannot be used to spam');
 
   /* the way back in for whoever has the machine */
   fs.writeFileSync(path.join(data, 'no-email-codes'), '');

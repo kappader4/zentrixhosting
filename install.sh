@@ -54,7 +54,9 @@ if [ -n "$BACKUPS" ]; then
 fi
 
 apt-get update -qq
-apt-get install -y -qq curl ca-certificates git tar gnupg nftables >/dev/null
+apt-get install -y -qq curl ca-certificates git tar gnupg nftables unattended-upgrades >/dev/null
+# Ubuntu installs security updates by itself. Make sure that is on, but leave an existing choice alone.
+[ -f /etc/apt/apt.conf.d/20auto-upgrades ] || printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n' > /etc/apt/apt.conf.d/20auto-upgrades
 
 NODE_MAJOR=0
 command -v node >/dev/null && NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]')"
@@ -201,6 +203,7 @@ KillMode=mixed
 TimeoutStopSec=150
 LimitNOFILE=65536
 UMask=0077
+Slice=zentrixgames.slice
 # If memory runs out, end a game server rather than the panel.
 OOMScoreAdjust=500
 TasksMax=4096
@@ -232,9 +235,40 @@ SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallErrorNumber=EPERM
 EOF
+# All game servers together: the panel and Ubuntu keep 1 GB of memory and go first when the CPU or drive is busy.
+MEM=$(( $(awk '/^MemTotal/ { print $2 }' /proc/meminfo) / 1024 - 1024 )); [ "$MEM" -gt 1024 ] || MEM=1024
+cat > /etc/systemd/system/zentrixgames.slice <<EOF
+[Unit]
+Description=All ZentrixHosting game servers
+
+[Slice]
+MemoryMax=${MEM}M
+CPUWeight=40
+IOWeight=40
+EOF
+cat > /etc/systemd/system/zentrix-guard.service <<EOF
+[Unit]
+Description=Stop a game server that fills the drive
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash $APP/deploy/guard.sh
+EOF
+cat > /etc/systemd/system/zentrix-guard.timer <<EOF
+[Unit]
+Description=Watch the space left for ZentrixHosting
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
+EOF
 cat > /etc/systemd/system/zentrix-net.service <<EOF
 [Unit]
-Description=Keep ZentrixHosting game servers out of the home network
+Description=Keep ZentrixHosting and its game servers out of the home network
 After=nftables.service ufw.service
 
 [Service]
@@ -266,7 +300,7 @@ EOF
 systemctl daemon-reload
 systemctl enable -q zentrix-net.service
 systemctl restart zentrix-net.service
-systemctl enable -q --now zentrix-wipe.path
+systemctl enable -q --now zentrix-wipe.path zentrix-guard.timer
 for n in $(seq 1 "$SLOTS"); do echo "zentrix-game@$n.socket"; done | xargs systemctl enable -q --now
 systemctl enable -q "$SVC"
 systemctl restart "$SVC"
@@ -284,6 +318,13 @@ if [ -n "$DOMAIN" ]; then
   cat > /etc/caddy/Caddyfile <<EOF
 {
 	admin off
+	servers {
+		max_header_size 16KB
+		timeouts {
+			read_header 10s
+			idle 2m
+		}
+	}
 }
 $DOMAIN {
 	reverse_proxy unix/$SOCK
