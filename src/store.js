@@ -42,6 +42,7 @@ export const db = {
     lockAfterFailures: true,
     registration: true,
     sessionDays: 30,
+    friendRam: 4,
     mail: null,
   }),
   data: load('data', { users: [], requests: [], servers: [], invites: [], sessions: {}, activity: [] }),

@@ -119,6 +119,17 @@ async function main() {
   check('a game server cannot reach the home computer', quiet('runuser -u zxgame1 -- curl -s -m 5 -o /dev/null http://10.99.0.2/ && echo open || echo closed').split('\n').at(-1) === 'closed');
   check('the panel still reaches the internet', asPanel('curl -s -m 10 -o /dev/null https://api.modrinth.com/') === 'open');
   check('game servers share limited memory', /^\d+$/.test(quiet('systemctl show -P MemoryMax zentrixgames.slice')) && quiet('systemctl show -P Slice zentrix-game@1.service') === 'zentrixgames.slice');
+  const boss = cookie, inv = (await good('POST', '/api/invites', { role: 'Player' })).token;
+  cookie = '';
+  await good('POST', '/api/invite/' + inv, { username: 'friend', email: 'friend@example.com', password: 'dummy-Pw-2-x8' });
+  const fid = (await good('POST', '/api/servers', { name: 'Friend', source: { type: 'zip' }, ram: 1, port: 25566, eula: true })).id;
+  check('a friend sees only their own server', (await good('GET', '/api/servers')).map(s => s.id).join() === fid);
+  check('a friend cannot open another server', (await call('GET', `/api/servers/${id}/files`)).s === 403);
+  await good('GET', `/api/servers/${fid}/files`);
+  check('a friend\'s server is held to its memory', await until('the memory limit', async () => quiet('systemctl show -P MemoryMax zentrix-game@2.service') === String(2304 * 1024 ** 2), 100).catch(() => false), quiet('systemctl show -P MemoryMax zentrix-game@2.service; cat /var/lib/zentrixhosting/limits'));
+  check('the owner\'s server is not', quiet('systemctl show -P MemoryMax zentrix-game@1.service') === 'infinity');
+  await good('DELETE', `/api/servers/${fid}`);
+  cookie = boss;
   const free = +quiet(`df --output=avail -B1 ${GAMES} | tail -1`);
   sh(`fallocate -l ${free - 7 * 1024 ** 3} /ballast`);
   await good('POST', `/api/servers/${id}/command`, { command: 'fill' });

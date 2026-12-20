@@ -10,6 +10,7 @@ import { fork } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { db, DATA, persist, logActivity } from './store.js';
+import { limited } from './auth.js';
 import { HttpError, id as newId, sleep } from './util.js';
 import { ensureJava, javaFor, JAVA_VERSIONS } from './java.js';
 import { notify } from './notify.js';
@@ -249,12 +250,23 @@ function freeSlot() {
   for (let n = 1; n <= SLOTS; n++) if (!db.data.servers.some(s => s.slot === n) && !fs.existsSync(path.join(WIPE, String(n)))) return n;
   throw new HttpError(409, `This panel can hold ${SLOTS} servers. Delete one first. If you just did, wait a moment.`);
 }
-export function create({ name, source, ram, port, eula }) {
+/** Memory limits for friends' servers, as lines of "slot bytes". Root reads them every minute (deploy/guard.sh),
+ *  so a mod cannot take more than its server was given, whatever Java was told. Java needs some on top of the heap. */
+let written;
+function writeLimits() {
+  const text = db.data.servers.filter(s => { const u = db.data.users.find(x => x.id === s.ownerId); return u && limited(u); })
+    .map(s => `${s.slot} ${(s.ram * 1280 + 1024) * 1024 ** 2}\n`).join('');
+  if (text === written) return;
+  try { fs.writeFileSync(path.join(DATA, 'limits'), text); written = text; } catch (e) { console.error('Could not save the memory limits:', e.message); }
+}
+if (SOCKETS) { writeLimits(); setInterval(writeLimits, 10000).unref(); }
+
+export function create({ name, source, ram, port, eula, ownerId }) {
   if (!eula) throw new HttpError(400, 'You need to accept the Minecraft EULA');
   name = String(name || '').trim().slice(0, 48);
   if (!name) throw new HttpError(400, 'Give the server a name');
   const s = {
-    id: newId(8), slot: freeSlot(), name, source, mc: source.mc || '', loader: { type: source.loader || source.type, version: source.loaderVersion || '' },
+    id: newId(8), ownerId, slot: freeSlot(), name, source, mc: source.mc || '', loader: { type: source.loader || source.type, version: source.loaderVersion || '' },
     java: source.mc ? javaFor(source.mc) : 21, ram: validateRam(ram), port: validatePort(port || nextPort()),
     jvmFlags: DEFAULT_FLAGS, autoRestart: true, startOnBoot: false, eula: true, launch: null, createdAt: Date.now(),
     backup: { keep: 10, includeMods: true }, schedules: [], mods: {}, pack: null, blocked: [],

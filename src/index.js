@@ -75,9 +75,15 @@ const server = perm => (req, res, next) => {
 /* ---------- session ---------- */
 app.get('/api/state', (req, res) => {
   if (req.user) insights.visit(req.token, req.user, req.ip?.replace(/^::ffff:(?=\d+\.)/, '') || '', req.get('user-agent') || '');
-  const extra = req.user ? { address: db.config.publicAddress || system.publicIp() || system.info().ips[0] || 'your-server-ip', maxRam: Math.floor(os.totalmem() / 1024 ** 3), nextPort: srv.nextPort(), curseforge: cf.hasKey(), requests: req.user.role === 'Owner' ? auth.openRequests().length : 0 } : { registration: !!db.config.registration };
+  const extra = req.user ? { address: db.config.publicAddress || system.publicIp() || system.info().ips[0] || 'your-server-ip', maxRam: maxRam(req.user), nextPort: srv.nextPort(), curseforge: cf.hasKey(), requests: req.user.role === 'Owner' ? auth.openRequests().length : 0 } : { registration: !!db.config.registration };
   res.json({ needsSetup: !db.data.users.length, user: auth.publicUser(req.user), panelName: db.config.panelName, version: VERSION, ...extra });
 });
+
+/** GB of memory this person may give a server. */
+function maxRam(u) {
+  const all = Math.max(1, Math.floor(os.totalmem() / 1024 ** 3));
+  return auth.limited(u) ? Math.min(all, db.config.friendRam) : all;
+}
 
 /** Sign u in on this browser. A fresh token every time, so a token planted beforehand is worthless. */
 function signIn(req, res, u, remember) {
@@ -305,11 +311,26 @@ app.post('/api/me/2fa/disable', (req, res) => {
 /* ---------- servers ---------- */
 const visible = u => db.data.servers.filter(s => auth.can(u, 'view', s.id));
 
-app.get('/api/servers', (req, res) => res.json(visible(req.user).map(srv.summary)));
+/** A server as user u may see it. Only Owner and Admins are told whose it is. */
+const shown = (u, s) => ({ ...srv.summary(s), perms: auth.permsOn(u, s), mine: s.ownerId === u.id, ...(auth.limited(u) ? {} : { ownerId: s.ownerId || null, ownerName: db.data.users.find(x => x.id === s.ownerId)?.username || '' }) });
+/** Friends stay within their memory and the ports the firewall opens for games. now: what the server already has. */
+function withinLimits(u, { ram, port }, now = {}) {
+  if (!auth.limited(u)) return;
+  if (ram !== undefined && +ram !== now.ram && +ram > maxRam(u)) throw new HttpError(403, `Your server can have up to ${maxRam(u)} GB of memory. The owner can give it more.`);
+  if (port !== undefined && +port !== now.port && !(+port >= 25565 && +port <= 25600)) throw new HttpError(403, 'Pick a port from 25565 to 25600');
+}
+
+app.get('/api/servers', (req, res) => res.json(visible(req.user).map(s => shown(req.user, s))));
 
 app.post('/api/servers', async (req, res) => {
-  auth.need(req.user, 'create');
-  const b = req.body;
+  if (!req.user) throw new HttpError(401, 'Please sign in');
+  const b = req.body, u = req.user;
+  if (auth.limited(u)) {
+    // Mods are code. Without a system user per server, a friend's mod could read the whole panel.
+    if (!srv.isolated && !process.env.ZENTRIX_ALLOW_SHARED) throw new HttpError(403, 'Only the owner and admins can create servers on this machine');
+    if (db.data.servers.some(s => s.ownerId === u.id)) throw new HttpError(409, 'You already have a server. Delete it first to make a new one.');
+    withinLimits(u, { ram: b.ram, port: b.port || undefined });
+  }
   const t = b.source?.type;
   if (!['modrinth', 'curseforge', 'vanilla', 'paper', 'fabric', 'forge', 'neoforge', 'zip'].includes(t)) throw new HttpError(400, 'Pick where the server comes from');
   const source = { type: t };
@@ -317,9 +338,9 @@ app.post('/api/servers', async (req, res) => {
   else if (t === 'curseforge') { if (!b.source.fileId) throw new HttpError(400, 'Pick a pack version'); Object.assign(source, { projectId: +b.source.projectId, fileId: +b.source.fileId }); }
   else if (t !== 'zip') { if (!/^[\w.-]+$/.test(b.source.mc || '')) throw new HttpError(400, 'Pick a Minecraft version'); Object.assign(source, { mc: b.source.mc, loader: t, loaderVersion: /^[\w.+-]*$/.test(b.source.loaderVersion || '') ? b.source.loaderVersion || '' : '' }); }
   else if (b.source.mc) source.mc = String(b.source.mc).replace(/[^\w.]/g, '');
-  const s = srv.create({ name: b.name, source, ram: b.ram, port: b.port, eula: b.eula });
+  if (auth.limited(u)) auth.limit(`mkserver|${u.id}`, 10, 60, 'You made a lot of servers. Wait an hour.');
+  const s = srv.create({ name: b.name, source, ram: b.ram, port: b.port, eula: b.eula, ownerId: u.id });
   s.schedules = [sched.clean({ name: 'Backup', when: 'interval', hours: 6, action: 'backup', lastRun: Date.now() })];
-  if (req.user.role !== 'Owner') req.user.servers = [...new Set([...(req.user.servers || []), s.id])];
   persist();
   logActivity(`${req.user.username} created ${s.name}`, s.id);
   if (t !== 'zip') await srv.call(s, 'POST', '/install', { autostart: !!b.autostart });
@@ -332,11 +353,12 @@ app.put('/api/servers/:id/import', server('config'), async (req, res) => {
 });
 
 app.get('/api/servers/:id', server('view'), async (req, res) => {
-  res.json({ ...srv.summary(req.server), schedules: (req.server.schedules || []).map(x => ({ ...x, text: sched.describe(x) })), disk: await srv.diskUsage(req.server) });
+  res.json({ ...shown(req.user, req.server), schedules: (req.server.schedules || []).map(x => ({ ...x, text: sched.describe(x) })), disk: await srv.diskUsage(req.server) });
 });
 
 app.patch('/api/servers/:id', server('config'), (req, res) => {
   const s = req.server, b = req.body;
+  withinLimits(req.user, b, s);
   if (b.name !== undefined) s.name = String(b.name).trim().slice(0, 48) || s.name;
   if (b.ram !== undefined) s.ram = srv.validateRam(b.ram);
   if (b.port !== undefined) s.port = srv.validatePort(b.port, s.id);
@@ -344,13 +366,13 @@ app.patch('/api/servers/:id', server('config'), (req, res) => {
   if (b.jvmFlags !== undefined) s.jvmFlags = String(b.jvmFlags).replace(/[\r\n]+/g, ' ').slice(0, 2000);
   if (b.autoRestart !== undefined) s.autoRestart = !!b.autoRestart;
   if (b.startOnBoot !== undefined) s.startOnBoot = !!b.startOnBoot;
-  if (b.backup) s.backup = { keep: Math.min(100, Math.max(1, +b.backup.keep || 10)), includeMods: b.backup.includeMods !== false };
+  if (b.backup) s.backup = { keep: Math.min(auth.limited(req.user) ? 10 : 100, Math.max(1, +b.backup.keep || 10)), includeMods: b.backup.includeMods !== false };
   persist();
-  res.json(srv.summary(s));
+  res.json(shown(req.user, s));
 });
 
-app.delete('/api/servers/:id', owner, async (req, res) => {
-  const s = srv.get(req.params.id);
+app.delete('/api/servers/:id', server('delete'), async (req, res) => {
+  const s = req.server;
   await srv.remove(s);
   await backups.removeAll(s);
   logActivity(`${req.user.username} deleted ${s.name}`);
@@ -465,6 +487,7 @@ app.post('/api/servers/:id/players', server('players'), async (req, res) => {
 /* ---------- backups ---------- */
 app.get('/api/servers/:id/backups', server('backups'), (req, res) => res.json({ list: backups.list(req.server), busy: backups.isBusy(req.server), settings: req.server.backup }));
 app.post('/api/servers/:id/backups', server('backups'), (req, res) => {
+  if (auth.limited(req.user) && backups.list(req.server).length >= 15) throw new HttpError(409, 'You have 15 backups. Delete an old one first.');
   backups.create(req.server, 'manual').catch(e => srv.panelLog(req.server.id, 'Backup failed: ' + e.message));
   res.json({ ok: true });
 });
@@ -548,6 +571,7 @@ app.delete('/api/users/:id', owner, (req, res) => {
   const u = db.data.users.find(x => x.id === req.params.id);
   if (!u || u.role === 'Owner') throw new HttpError(400, 'Cannot remove that user');
   db.data.users = db.data.users.filter(x => x !== u);
+  for (const s of db.data.servers) if (s.ownerId === u.id) s.ownerId = null; // now only Owner and Admins see it
   auth.dropSessions(u.id);
   insights.forget(u.id);
   logActivity(`${u.username} was removed from the panel`);
@@ -635,6 +659,7 @@ app.patch('/api/settings', owner, (req, res) => {
   if (b.notify) c.notify = { crash: !!b.notify.crash, backup: !!b.notify.backup, join: !!b.notify.join };
   if (b.lockAfterFailures !== undefined) c.lockAfterFailures = !!b.lockAfterFailures;
   if (b.registration !== undefined) c.registration = !!b.registration;
+  if (b.friendRam !== undefined) c.friendRam = Math.min(1024, Math.max(1, Math.floor(+b.friendRam) || 4));
   if (b.sessionDays !== undefined) c.sessionDays = Math.min(90, Math.max(1, +b.sessionDays || 30));
   persist('config');
   res.json({ ok: true });

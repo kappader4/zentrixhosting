@@ -16,7 +16,7 @@ const pw = n => `dummy-Pw-${n}-x7`;
 let data, proc, ownerCookie, ip = 1;
 
 async function boot(dir) {
-  const p = spawn(process.execPath, [ENTRY], { env: { ...process.env, ZENTRIX_DATA: dir, ZENTRIX_PORT: PORT, ZENTRIX_HOST: '127.0.0.1', ZENTRIX_TRUST_PROXY: '1' }, stdio: ['ignore', 'ignore', 'pipe'] });
+  const p = spawn(process.execPath, [ENTRY], { env: { ...process.env, ZENTRIX_DATA: dir, ZENTRIX_PORT: PORT, ZENTRIX_HOST: '127.0.0.1', ZENTRIX_ALLOW_SHARED: '1', ZENTRIX_TRUST_PROXY: '1' }, stdio: ['ignore', 'ignore', 'pipe'] });
   p.err = ''; p.stderr.on('data', d => { p.err += d; });
   for (let i = 0; i < 80 && p.exitCode === null; i++) { await wait(100); if (await fetch(B + '/api/state').then(() => 1, () => 0)) break; }
   return p;
@@ -224,6 +224,49 @@ test('friends see only what they were given', async () => {
   assert.ok(!w.msgs.some(m => m.t === 'backlog')); w.terminate();
 });
 
+test('each account has one private server with full control', async () => {
+  const a = await friend('diddyblood'), b = await friend('otherguy'), mod = await friend('amoderator', 'Moderator'), adm = await friend('seesall', 'Admin');
+  const as = (f, m, u, body) => call(m, u, body, { cookie: f.cookie });
+  const make = (f, over = {}) => as(f, 'POST', '/api/servers', { name: 'Mine', source: { type: 'zip' }, ram: 1, port: 25570, eula: true, ...over });
+  assert.equal((await make(a, { ram: 4096 })).s, 403, 'too much memory');
+  assert.equal((await make(a, { port: 8080 })).s, 403, 'a port that is not for games');
+  const tries = await Promise.all([make(a), make(a, { port: 25571 }), make(a, { port: 25572 })]);
+  assert.deepEqual(tries.map(r => r.s).sort(), [200, 409, 409], 'only one each, even at the same moment');
+  const id = tries.find(r => r.s === 200).d.id, u = '/api/servers/' + id;
+
+  const mine = (await as(a, 'GET', '/api/servers')).d;
+  assert.deepEqual([mine.length, mine[0].mine, mine[0].perms.includes('files'), mine[0].perms.includes('delete'), 'ownerId' in mine[0]], [1, true, true, true, false]);
+  assert.equal((await as(a, 'PATCH', u, { name: 'Renamed', ram: 1, jvmFlags: '' })).s, 200);
+  assert.equal((await as(a, 'PATCH', u, { ram: 4096 })).s, 403);
+  assert.equal((await as(a, 'PATCH', u, { port: 3000 })).s, 403);
+  assert.equal((await as(a, 'GET', u + '/backups')).s, 200);
+
+  const w = await socket(b.cookie); w.send(JSON.stringify({ sub: id }));
+  for (const f of [b, mod]) {
+    assert.ok(!JSON.stringify((await as(f, 'GET', '/api/servers')).d).includes(id));
+    assert.ok(!JSON.stringify((await as(f, 'GET', '/api/activity')).d).includes('Renamed'));
+    for (const [m, p] of [['GET', ''], ['PATCH', ''], ['DELETE', ''], ['GET', '/files'], ['GET', '/backups'], ['POST', '/power'], ['POST', '/command'], ['POST', '/backups']]) assert.equal((await as(f, m, u + p, m === 'GET' ? undefined : { action: 'start', ram: 1 })).s, 403, m + p);
+  }
+  await wait(2500);
+  assert.ok(!JSON.stringify(w.msgs).includes(id), 'nothing about it over the live connection'); w.terminate();
+  for (const body of [{ ownerId: b.id }, { perms: ['delete'] }]) await as(a, 'PATCH', u, body);
+  assert.equal((await as(b, 'GET', u)).s, 403);
+
+  const seen = (await as(adm, 'GET', '/api/servers')).d.find(s => s.id === id);
+  assert.deepEqual([seen.ownerName, seen.perms.includes('files'), seen.perms.includes('delete')], ['diddyblood', true, false]);
+  assert.equal((await as(adm, 'DELETE', u)).s, 403);
+  assert.equal((await owner('GET', u)).d.ownerName, 'diddyblood');
+  assert.equal((await owner('PATCH', u, { port: 25990 })).s, 200, 'the owner has no such limits');
+  assert.equal((await as(a, 'PATCH', u, { port: 25990, name: 'Still mine' })).s, 200, 'and the friend can still save');
+
+  assert.equal((await as(a, 'DELETE', u)).s, 200);
+  assert.equal((await make(a)).s, 200);
+  const next = (await as(a, 'GET', '/api/servers')).d[0].id;
+  assert.equal((await owner('DELETE', '/api/users/' + a.id)).s, 200);
+  assert.equal((await owner('GET', '/api/servers')).d.find(s => s.id === next).ownerId, null);
+  assert.equal((await owner('DELETE', '/api/servers/' + next)).s, 200);
+});
+
 test('every route refuses strangers, and friends without rights', async () => {
   const src = fs.readFileSync(ENTRY, 'utf8');
   const routes = [...src.matchAll(/app\.(get|post|put|patch|delete)\('(\/api\/[^']*)'/g)].map(m => [m[1].toUpperCase(), m[2]]);
@@ -235,7 +278,7 @@ test('every route refuses strangers, and friends without rights', async () => {
     const u = r.replace(':id', sid).replace(':sid', 'x').replace(':name', 'x').replace(':token', 'x');
     const body = m === 'GET' ? undefined : {};
     if (!open.includes(r)) assert.equal((await call(m, u, body)).s, 401, `stranger ${m} ${r}`);
-    if (!anyFriend.includes(r) || (m === 'POST' && r === '/api/servers')) assert.equal((await call(m, u, body, { cookie: f.cookie })).s, 403, `friend ${m} ${r}`);
+    if (!anyFriend.includes(r)) assert.equal((await call(m, u, body, { cookie: f.cookie })).s, 403, `friend ${m} ${r}`);
   }
 });
 

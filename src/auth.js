@@ -8,7 +8,7 @@ import { HttpError, id } from './util.js';
 
 export const ROLES = {
   Owner: ['*'],
-  Admin: ['view', 'start', 'power', 'console', 'files', 'mods', 'backups', 'config', 'players', 'schedules', 'create'],
+  Admin: ['view', 'start', 'power', 'console', 'files', 'mods', 'backups', 'config', 'players', 'schedules'],
   Moderator: ['view', 'start', 'power', 'console', 'players'],
   Player: ['view', 'start'],
 };
@@ -135,13 +135,18 @@ export function parseCookies(header = '') {
 }
 
 /* ---------- permissions ---------- */
-export function can(user, perm, serverId) {
-  if (!user) return false;
-  if (user.role === 'Owner') return true;
-  const perms = ROLES[user.role] || [];
-  if (serverId && !(user.servers || []).includes(serverId)) return false;
-  return perms.includes(perm);
+const ALL = [...ROLES.Admin, 'delete'];
+/** Friends (not Owner or Admin) get one server of their own, with limits. */
+export const limited = user => !['Owner', 'Admin'].includes(user.role);
+/** What user may do on server s. Whoever made a server may do everything on it. Others see it only if
+ *  they are Owner or Admin, or if the owner gave them access. */
+export function permsOn(user, s) {
+  if (!user || !s) return [];
+  if (user.role === 'Owner' || s.ownerId === user.id) return ALL;
+  if (user.role === 'Admin' || (user.servers || []).includes(s.id)) return ROLES[user.role] || [];
+  return [];
 }
+export const can = (user, perm, serverId) => permsOn(user, db.data.servers.find(s => s.id === serverId)).includes(perm);
 export function need(user, perm, serverId) {
   if (!can(user, perm, serverId)) throw new HttpError(403, 'You do not have permission for that');
 }

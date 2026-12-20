@@ -13,7 +13,7 @@ A self-hosted web panel for running Minecraft servers with your friends, in the 
 - **Players**: whitelist, operators, kick, ban.
 - **Backups**: on demand or scheduled, with restore and download.
 - **Schedules**: daily restarts with a chat warning, backups every few hours, stop when nobody is online, or any command.
-- **Friends**: invite links, a register page where you approve each person, and four roles (Owner, Admin, Moderator, Player) with access per server.
+- **Friends**: invite links, a register page where you approve each person, and four roles (Owner, Admin, Moderator, Player). Every account can make one server of its own, which only that account, the owner and admins can see.
 - **Discord notifications** for crashes, backups and players joining.
 - Insights for the owner: who visits, from which country and device, how long they stay, and how fast the panel answers. All of it stays on your machine.
 - Sign-in codes by email, optional two-factor sign-in with an authenticator app, lockout after wrong passwords, and optional HTTPS with your own domain.
@@ -69,7 +69,7 @@ sudo bash /opt/zentrixhosting/uninstall.sh --purge  # deletes everything
 2. **New server → CurseForge modpack**, search "Divine Journey 2", pick the newest version, give it 8–10 GB of memory, accept the EULA, and install. Java 8 is installed for you.
 3. Watch the console. The first start of a big pack takes a few minutes.
 4. **Let friends in.** On your router, forward TCP port 25565 to this machine. The dashboard shows your public IP, which the panel looks up through api.ipify.org. To show a domain instead, enter it in **Settings → Address friends use**. No router access? See the [playit.gg](https://playit.gg) and [Tailscale](https://tailscale.com) notes on the Node page.
-5. **Invite friends to the panel** (optional) from **Friends & users**. Give them the Player role if they should only be able to start the server.
+5. **Invite friends to the panel** (optional) from **Friends & users**. Each friend can make one server of their own, with up to 4 GB of memory (change this in Settings). With the Player role they can also start the servers you share with them.
 
 ### If a CurseForge pack has mods that need a manual download
 
@@ -106,7 +106,7 @@ If the mail account ever stops working and nobody can sign in, run `sudo touch /
 - **A malicious mod can still do harm inside its own server**: damage its world, or use your internet connection. The panel and Ubuntu keep 1 GB of memory and go first on the CPU, and when less than 5 GB of disk space is left, the server that wrote the most is stopped. Game servers also cannot send email or UDP traffic of their own, or open floods of connections. Only install mods from sources you trust, and keep backups.
 - **The panel itself cannot open connections to your home network either.** A separate network for the server is still safer.
 - **An older account without a confirmed email** can only get one after the owner confirms it, so a stolen password is not enough to take it over.
-- **Admins can run code inside the servers they manage**, because mods, plugins and JVM flags are code. Only give Admin to people you trust.
+- **Everyone with an account can run code inside their own server**, because mods, plugins and JVM flags are code. It stays inside that server, with the limits above, but only approve people you know. Admins can do this on every server.
 - With `--domain`, the panel has no open port of its own. Only Caddy reaches it, and Caddy's control port is off.
 - Without `--domain`, the panel uses plain HTTP. That is fine on your home network. Do not forward port 8080 to the internet; use `--domain` for HTTPS, or Tailscale, if you want to reach the panel from outside.
 
