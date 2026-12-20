@@ -238,3 +238,12 @@ a.b{color:var(--ink)}a.b.p{color:#140900}
 #login form{animation:up .35s ease-out}
 .b,#side a,.tg{transition:background-color .15s,border-color .15s,color .15s}
 @media(prefers-reduced-motion:reduce){.modal,.mbox,.toast,#login form{animation:none}}
+/* Bars shown while a page loads. They wait a moment, so a fast page does not flash them. */
+@keyframes pulse{50%{opacity:.45}}
+.skel{display:grid;gap:16px;margin-bottom:20px;animation:in .2s .12s ease-out backwards}
+.skel .card,.skel>div{display:grid;gap:12px}
+.skel>.grid{gap:16px}
+.sk{display:block;max-width:100%;background:var(--s3);border-radius:8px;animation:pulse 1.5s ease-in-out infinite}
+.skr{display:grid;grid-template-columns:34px 1fr 64px;gap:14px;align-items:center;padding:8px 0}
+.skr>div{display:grid;gap:8px}
+@media(prefers-reduced-motion:reduce){.sk,.skel{animation:none}}

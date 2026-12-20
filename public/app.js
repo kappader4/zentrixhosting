@@ -206,6 +206,14 @@ function powerBtns(s) {
 const meter = (s, k, label) => `<div class="mrow"><div><span class="mu">${label}</span><b data-live="${k}" data-s="${s.id}"></b></div><div class="meter"><i data-live="${k}b" data-s="${s.id}"></i></div></div>`;
 const hostMeters = () => [['cpu', 'CPU'], ['mem', 'Memory'], ['disk', 'Disk']].map(([k, l]) => `<div class="mrow"><div><span class="mu">${l}</span><b data-live="h${k}"></b></div><div class="meter"><i data-live="h${k}b"></i></div></div>`).join('');
 const spinner = t => `<div class="row mu" style="padding:24px 0"><span class="spin"></span>${t || 'Loading…'}</div>`;
+/* Grey bars in the shape of what is loading. Read out loud as "Loading". */
+const bar = (w, h = 14) => `<i class="sk" style="width:${w};height:${h}px"></i>`;
+const skel = (html, t) => `<div role="status" aria-label="Loading" class="skel">${html}${t ? `<p class="mu sm">${t}</p>` : ''}</div>`;
+const skRows = n => Array.from({ length: n }, (_, i) => `<div class="skr">${bar('34px', 34)}<div>${bar(['45%', '60%', '38%', '52%'][i % 4])}${bar(['28%', '22%', '34%'][i % 3], 10)}</div>${bar('64px', 28)}</div>`).join('');
+const skList = (n = 5, t) => skel(`<div class="card">${skRows(n)}</div>`, t);
+const skCards = (n = 4, t) => skel(`<div class="grid g2">${`<div class="card">${bar('40%', 20)}${bar('90%')}${bar('75%')}${bar('100%', 40)}</div>`.repeat(n)}</div>`, t);
+const skHead = `<div>${bar('220px', 34)}${bar('min(380px,80%)')}</div>`;
+const skPage = body => skel(skHead) + body;
 
 /* ================= dashboard ================= */
 function card(s) {
@@ -279,7 +287,7 @@ function tFiles(s) {
   }
   const list = S.files;
   return `<div class="row" style="justify-content:space-between;margin-bottom:14px"><div class="crumb row" style="gap:4px">${crumb()}</div><div class="row gap"><label class="b" for="up">${ic('upload')}Upload</label><input type="file" id="up" multiple hidden><button class="b" data-act="newf">${ic('file')}New file</button><button class="b" data-act="newd">${ic('folder')}New folder</button></div></div>
-  <div class="card" style="padding:6px 8px">${list === null ? spinner() : `<div class="scroll"><table class="tbl"><thead><tr><th>Name</th><th class="hide-s">Size</th><th class="hide-s">Changed</th><th></th></tr></thead><tbody>
+  <div class="card" style="padding:6px 8px">${list === null ? skel(skRows(6)) : `<div class="scroll"><table class="tbl"><thead><tr><th>Name</th><th class="hide-s">Size</th><th class="hide-s">Changed</th><th></th></tr></thead><tbody>
   ${S.path ? `<tr><td colspan="4"><button class="fl" data-act="cd" data-v="${esc(S.path.split('/').slice(0, -1).join('/'))}">${ic('back')}Up one folder</button></td></tr>` : ''}
   ${list.map(f => `<tr><td><button class="fl" data-act="${f.dir ? 'cd' : 'open'}" data-v="${esc(join(S.path, f.name))}">${ic(f.dir ? 'folder' : 'file')}${esc(f.name)}</button></td><td class="mu hide-s">${f.dir ? '—' : fmtB(f.size)}</td><td class="mu hide-s">${f.mtime ? ago(f.mtime) : ''}</td><td class="act">${f.dir ? '' : `<a class="b g sm ib" href="${dl(join(S.path, f.name))}" aria-label="Download ${esc(f.name)}">${ic('download')}</a>`}<button class="b g sm ib" data-act="fren" data-v="${esc(join(S.path, f.name))}" aria-label="Rename ${esc(f.name)}">${ic('edit')}</button><button class="b g sm ib" data-act="fdel" data-v="${esc(join(S.path, f.name))}" aria-label="Delete ${esc(f.name)}">${ic('trash')}</button></td></tr>`).join('') || '<tr><td colspan="4" class="mu">Empty folder</td></tr>'}
   </tbody></table></div>`}</div>`;
@@ -293,7 +301,7 @@ function modRows() {
 function tMods(s) {
   if (s.loader?.type === 'vanilla') return `<div class="empty"><h2>Vanilla servers cannot load mods</h2><p>Make a new server with Fabric, Forge, NeoForge or Paper to use mods or plugins.</p></div>`;
   const M = S.mods;
-  if (!M) return spinner('Reading the mods folder. The first time, mods are looked up on Modrinth and CurseForge, which can take a moment.');
+  if (!M) return skList(6, 'Reading the mods folder. The first time, mods are looked up on Modrinth and CurseForge, which can take a moment.');
   const what = M.folder === 'plugins' ? 'plugins' : 'mods';
   return `<div class="fbar" style="margin-bottom:14px"><div class="q">${ic('search')}<input id="mq" placeholder="Filter installed ${what}" value="${esc(S.mq)}" aria-label="Filter installed ${what}"></div><button class="b" data-act="chkup">${ic('refresh')}Check updates</button><a class="b p" href="#browse" data-act="addmods">${ic('plus')}Add ${what}</a></div>
   ${M.blocked?.length ? `<div class="warn" style="margin-bottom:14px"><b>${M.blocked.length} mods from this pack must be downloaded by hand.</b> Their authors block downloads through other apps. Download each file and upload it in the Files tab into the ${what} folder:<ul>${M.blocked.map(b => `<li><a href="${esc(b.url)}" target="_blank" rel="noopener">${esc(b.name)}</a> <span class="mu">(${esc(b.fileName)})</span></li>`).join('')}</ul></div>` : ''}
@@ -305,7 +313,7 @@ function tMods(s) {
 /* ---- players ---- */
 function tPlayers(s) {
   const p = S.players;
-  if (!p) return spinner();
+  if (!p) return skCards(2);
   const row = (n, acts) => `<div class="tr"><div class="row">${head(n, 32)}<span>${esc(n)}</span></div><div class="row gap">${acts}</div></div>`;
   return `${p.running ? '' : '<div class="warn" style="margin-bottom:16px">The server is offline. Start it to add, op, kick or ban players.</div>'}
   <div class="two"><div class="card"><h2>Online now · ${p.online.length}/${p.max}</h2>${p.online.map(n => row(n, `<button class="b sm" data-act="pl" data-v="${p.ops.includes(n) ? 'deop' : 'op'}" data-n="${esc(n)}">${p.ops.includes(n) ? 'Remove op' : 'Make op'}</button><button class="b sm" data-act="pl" data-v="kick" data-n="${esc(n)}">Kick</button><button class="b sm d" data-act="ban" data-n="${esc(n)}">Ban</button>`)).join('') || '<p class="mu">Nobody is online.</p>'}
@@ -319,7 +327,7 @@ function tPlayers(s) {
 /* ---- backups ---- */
 function tBackups(s) {
   const B = S.backups;
-  if (!B) return spinner();
+  if (!B) return skCards(2);
   const dl = n => `/api/servers/${s.id}/backups/${enc(n)}/download`;
   return `<div class="two"><div class="card" style="padding:6px 8px">${B.list.length ? `<div class="scroll"><table class="tbl"><thead><tr><th>Backup</th><th class="hide-s">Size</th><th>Made</th><th></th></tr></thead><tbody>${B.list.map(b => `<tr><td><b>${esc(b.name)}</b><br><span class="mu sm">${b.auto ? 'Automatic' : 'Manual'}</span></td><td class="mu hide-s">${fmtB(b.size)}</td><td class="mu">${ago(b.at)}</td><td class="act"><button class="b sm" data-act="restore" data-v="${esc(b.name)}">Restore</button><a class="b g sm ib" href="${dl(b.name)}" aria-label="Download">${ic('download')}</a><button class="b g sm ib" data-act="bkdel" data-v="${esc(b.name)}" aria-label="Delete">${ic('trash')}</button></td></tr>`).join('')}</tbody></table></div>` : '<p class="mu" style="padding:16px">No backups yet.</p>'}</div>
   <div class="card"><h2>Backups</h2><button class="b p" data-act="mkbk" style="width:100%;margin-bottom:12px" ${B.busy ? 'disabled' : ''}>${B.busy ? '<span class="spin"></span>Backup running…' : ic('archive') + 'Back up now'}</button>
@@ -353,7 +361,7 @@ function tSched(s) {
 /* ---- config ---- */
 function tConfig(s) {
   const p = S.props, d = S.detail;
-  if (!p || !d) return spinner();
+  if (!p || !d) return skCards(4);
   const numDiff = /^\d$/.test(p.difficulty || '');
   const diffs = ['peaceful', 'easy', 'normal', 'hard'];
   const tog = (id, label, sub, on) => `<div class="tr"><div><b>${label}</b>${sub ? `<span class="mu sm">${sub}</span>` : ''}</div><input type="checkbox" class="tg" id="${id}" ${on ? 'checked' : ''} aria-label="${label}"></div>`;
@@ -385,7 +393,7 @@ function packHits() {
   const w = S.wz;
   if (w.src === 'curseforge' && !S.st.curseforge) return `<div class="warn">CurseForge needs an API key first. ${S.me.role === 'Owner' ? '<a href="#settings">Add it in Settings</a>.' : 'Ask the panel owner to add it in Settings.'}</div>`;
   if (w.err) return `<p class="err">${esc(w.err)}</p>`;
-  if (!w.hits) return spinner('Searching…');
+  if (!w.hits) return skList(5);
   return w.hits.map((x, i) => `<button class="pk ${w.pack?.id === x.id ? 'on' : ''}" data-act="wpack" data-v="${i}">${pi(x.name, x.icon)}<span class="grow"><b>${esc(x.name)}</b><br><span class="mu sm">${esc(x.loaders.map(l => LOADER[l] || l).join(', '))}${x.mc[0] ? ' · Minecraft ' + esc(x.mc[0]) : ''} · ${fmtN(x.downloads)} downloads</span></span>${w.pack?.id === x.id ? `<span style="color:var(--or)">${ic('check')}</span>` : ''}</button>`).join('') || '<p class="mu">No packs match.</p>';
 }
 function vCreate() {
@@ -482,7 +490,7 @@ function vBrowse() {
   <div class="fbar" style="margin-top:12px">${seg('platform', [['modrinth', 'Modrinth'], ['curseforge', 'CurseForge']])}${seg('kind', [['modpack', 'Modpacks'], ['mod', 'Mods'], ['plugin', 'Plugins']])}
   ${b.kind !== 'modpack' ? `<select id="brt" aria-label="Install to server"><option value="">Any server</option>${mods.map(s => `<option value="${s.id}" ${b.target === s.id ? 'selected' : ''}>For ${esc(s.name)}</option>`).join('')}</select>` : ''}
   ${t ? `<span class="chip o">${esc(t.mc)} · ${esc(LOADER[t.loader.type])}</span>` : `<select id="brmc" aria-label="Minecraft version"><option value="">Any version</option>${(S.mcAll || []).slice(0, 40).map(v => `<option ${b.mc === v ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>${b.kind === 'mod' ? `<select id="brl" aria-label="Loader"><option value="">Any loader</option>${['fabric', 'forge', 'neoforge', 'quilt'].map(l => `<option value="${l}" ${b.loader === l ? 'selected' : ''}>${LOADER[l]}</option>`).join('')}</select>` : ''}`}</div>
-  <div style="margin-top:18px">${cfMissing ? `<div class="warn">CurseForge needs an API key. ${S.me.role === 'Owner' ? '<a href="#settings">Add it in Settings</a>, it is free.' : 'Ask the panel owner to add it.'}</div>` : b.err ? `<p class="err">${esc(b.err)}</p>` : !b.hits ? spinner('Searching…') : `<p class="note">${fmtN(b.total)} results</p><div class="grid g3" id="res">${b.hits.map((x, i) => `<article class="card it"><div class="row">${pi(x.name, x.icon)}<div class="grow"><h3>${esc(x.name)}</h3><div class="tags" style="margin-top:6px">${PLAT[x.platform]}${x.clientOnly ? '<span class="chip w">Client only</span>' : ''}${x.blocked ? '<span class="chip w">Manual download</span>' : ''}</div></div></div>
+  <div style="margin-top:18px">${cfMissing ? `<div class="warn">CurseForge needs an API key. ${S.me.role === 'Owner' ? '<a href="#settings">Add it in Settings</a>, it is free.' : 'Ask the panel owner to add it.'}</div>` : b.err ? `<p class="err">${esc(b.err)}</p>` : !b.hits ? skCards(6) : `<p class="note">${fmtN(b.total)} results</p><div class="grid g3" id="res">${b.hits.map((x, i) => `<article class="card it"><div class="row">${pi(x.name, x.icon)}<div class="grow"><h3>${esc(x.name)}</h3><div class="tags" style="margin-top:6px">${PLAT[x.platform]}${x.clientOnly ? '<span class="chip w">Client only</span>' : ''}${x.blocked ? '<span class="chip w">Manual download</span>' : ''}</div></div></div>
    <p class="mu">${esc(x.summary)}</p><div class="tags">${x.categories.map(c => `<span class="chip">${esc(c)}</span>`).join('')}</div>
    <div class="go"><span class="mu sm">${fmtN(x.downloads)} downloads${x.mc[0] ? ' · ' + esc(x.mc.slice(0, 2).join(', ')) : ''}</span><span class="row gap"><a class="b g sm ib" href="${esc(x.url)}" target="_blank" rel="noopener" aria-label="Open ${esc(x.name)} page">${ic('up')}</a>${b.kind === 'modpack' ? (can('create') ? `<button class="b sm p" data-act="newpack" data-v="${i}">${ic('plus')}Create server</button>` : '') : `<button class="b sm p" data-act="install" data-v="${i}">${ic('download')}Install</button>`}</span></div></article>`).join('') || '<p class="mu">Nothing matches.</p>'}</div>${b.hits.length < b.total ? `<div class="more"><button class="b" data-act="brmore">Load more</button></div>` : ''}`}</div>`;
 }
@@ -525,7 +533,7 @@ async function loadVers(x) {
 /* ================= users, node, settings, account ================= */
 function vUsers() {
   const U = S.users;
-  if (!U) return spinner();
+  if (!U) return skPage(skList(5));
   const names = ids => (ids || []).map(id => byId(id)).filter(Boolean).map(s => `<span class="chip">${esc(s.name)}</span>`).join(' ') || '<span class="mu sm">None</span>';
   return `<div class="ph"><div><h1>Friends &amp; users</h1><p class="mu">Give friends their own login and choose what they can do on each server.</p></div><button class="b p" data-act="invite">${ic('plus')}Invite a friend</button></div>
   ${U.emails?.length ? `<h2 class="sec">New email addresses to confirm</h2><div class="card" style="margin-bottom:24px"><p class="mu sm">Ask your friend if this is really their address. Someone who stole their password could have entered it.</p>${U.emails.map(a => `<div class="tr"><div><b>${esc(a.username)}</b><span class="mu sm">${esc(a.email)} · ${ago(a.at)} · from ${esc(a.ip)}</span></div><div class="row gap"><button class="b p sm" data-act="emok" data-v="${esc(a.id)}" data-e="${esc(a.email)}">Confirm</button><button class="b g sm" data-act="emno" data-v="${esc(a.id)}">Decline</button></div></div>`).join('')}</div>` : ''}
@@ -540,7 +548,7 @@ const place = c => { if (c === 'home') return 'Home network'; if (!c) return 'Un
 const stay = ms => ms ? dur(ms) === '0m' ? 'under 1m' : dur(ms) : '0m';
 function vInsights() {
   const i = S.ins;
-  if (!i || !S.users) return spinner();
+  if (!i || !S.users) return skPage(skCards(2) + skList(5));
   const week = i.days.slice(0, 7), sum = (k, l = week) => l.reduce((a, d) => a + d[k], 0);
   const reqs = sum('req'), avg = reqs ? week.reduce((a, d) => a + d.avg * d.req, 0) / reqs : 0, max = Math.max(1, ...i.days.map(d => d.visits));
   const tile = (k, v, sub) => `<div class="stat"><div class="k"><span>${k}</span></div><div class="v">${v}</div><span class="mu sm">${sub}</span></div>`;
@@ -564,7 +572,7 @@ function vInsights() {
 const banButton = u => u.role === 'Owner' ? '' : `<button class="b g sm" data-act="${u.banned ? 'unban' : 'ban'}" data-v="${esc(u.id)}">${u.banned ? 'Unban' : 'Ban'}</button>`;
 function vNode() {
   const n = S.nodeInfo;
-  if (!n) return spinner();
+  if (!n) return skPage(skCards(2) + skList(3));
   return `<div class="ph"><div><h1>${esc(n.hostname)}</h1><p class="mu">The machine your servers run on.</p></div><span class="pill on">Online · up ${dur(n.uptime * 1000)}</span></div>
   <div class="two"><div class="card"><h2>Usage</h2><div class="grid">${hostMeters()}</div>
    <div class="sum mt">${[['System', n.os], ['Kernel', n.kernel], ['CPU', `${n.cpu.model} · ${n.cpu.threads} threads`], ['Addresses', n.ips.join(', ') || '—'], ['Panel', 'Version ' + n.version], ['Node.js', n.node], ...(n.backupDisk ? [['Backups', n.backupDisk.missing ? 'The drive is not connected' : `${n.backupDisk.dir} (${fmtB(n.backupDisk.used)} of ${fmtB(n.backupDisk.total)} used)`]] : []), ['Mod protection', n.isolated ? 'On: each server has its own Linux account' : 'Off: run the installer again to turn it on']].map(([k, v]) => `<div><span>${k}</span><b>${esc(v)}</b></div>`).join('')}</div></div>
@@ -579,7 +587,7 @@ function vNode() {
 }
 function vSettings() {
   const c = S.settings;
-  if (!c) return spinner();
+  if (!c) return skPage(skCards(4));
   const cmd = 'curl -fsSL https://raw.githubusercontent.com/kappader4/zentrixhosting/main/install.sh | sudo bash';
   return `<div class="ph"><div><h1>Settings</h1><p class="mu">Panel, mod sources, notifications and security.</p></div></div>
   <div class="grid g2">
@@ -946,6 +954,7 @@ async function boot() {
   $('#brand').innerHTML = `${esc(a)}<b>${esc(b)}</b>`;
   $('.menu').innerHTML = ic('menu'); $('#gsi').innerHTML = ic('search'); $('#lo').innerHTML = ic('out'); $('#mx').innerHTML = ic('x');
   $('#meh').innerHTML = face(S.me.username, 32); $('#men').textContent = S.me.username;
+  $('#main').innerHTML = `<div class="in">${skPage(skCards(2) + skList(3))}</div>`;
   await refreshServers();
   if (!ws) connect();
   window.addEventListener('hashchange', go);
