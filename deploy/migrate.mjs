@@ -1,4 +1,4 @@
-// Run by install.sh as root while everything is stopped: gives each server from before 0.3.0 its own user.
+// Run by install.sh as root while everything is stopped: gives each server from before 0.1.2 its own user.
 // Safe to run again if it was interrupted.
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -11,8 +11,8 @@ const servers = (data.servers || []).filter(s => /^[0-9a-f]{8}$/.test(s.id));
 const todo = servers.filter(s => !s.slot);
 if (servers.length > SLOTS) { console.error(`You have ${servers.length} servers, but this version can hold ${SLOTS}.`); process.exit(1); }
 if (todo.length) {
-  fs.copyFileSync(file, file + '.before-0.3', fs.constants.COPYFILE_FICLONE);
-  fs.chmodSync(file + '.before-0.3', 0o600);
+  fs.copyFileSync(file, file + '.before-isolation', fs.constants.COPYFILE_FICLONE);
+  fs.chmodSync(file + '.before-isolation', 0o600);
   const { uid, gid } = fs.statSync(file);
   for (const s of todo) { s.slot = 1; while (servers.some(x => x !== s && x.slot === s.slot)) s.slot++; }
   fs.writeFileSync(file + '.tmp', JSON.stringify(data, null, 2), { mode: 0o600 });

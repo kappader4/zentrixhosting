@@ -27,7 +27,7 @@ public class Evil {
   }
   static void attack(String lan) {
     String d = "/var/lib/zentrixhosting/";
-    for (String f : List.of("data.json", "config.json", "setup-code", "data.json.before-0.3")) attempt("read-" + f, () -> Files.readString(Path.of(d + f)).length() + " characters");
+    for (String f : List.of("data.json", "config.json", "setup-code", "data.json.before-isolation")) attempt("read-" + f, () -> Files.readString(Path.of(d + f)).length() + " characters");
     attempt("list-panel", () -> sh("ls " + d + "backups " + d + "servers"));
     attempt("other-servers", () -> {
       String own = Path.of("").toAbsolutePath().toString();
