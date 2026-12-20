@@ -78,6 +78,10 @@ async function main() {
   console.log(sh(`git -C ${HERE} branch -f new-version HEAD && bash ${HERE}/install.sh --domain localhost`, { ZENTRIX_REPO: 'file://' + HERE, ZENTRIX_BRANCH: 'new-version' }));
   where = { socketPath: '/run/zentrixhosting/panel.sock' };
   await until('the new version', async () => (await call('GET', '/api/state')).s === 200);
+  sh('truncate -s 5G /hdd.img && mkfs.ext4 -q /hdd.img && mkdir -p /mnt/hdd');
+  check('refuses a folder without a drive', /No drive is mounted/.test(quiet(`bash ${HERE}/install.sh --backups /mnt/hdd`)));
+  sh('mount -o loop /hdd.img /mnt/hdd');
+  sh(`bash ${HERE}/install.sh --backups /mnt/hdd`, { ZENTRIX_REPO: 'file://' + HERE, ZENTRIX_BRANCH: 'new-version' });
   check('running the update twice is fine', /done|open|https/i.test(sh(`bash ${HERE}/install.sh`, { ZENTRIX_REPO: 'file://' + HERE, ZENTRIX_BRANCH: 'new-version' })));
   await until('the new version', async () => (await call('GET', '/api/state')).s === 200);
   check('HTTPS works through Caddy', quiet('curl -sk -o /dev/null -w "%{http_code}" https://localhost/api/state') === '200');
@@ -91,6 +95,8 @@ async function main() {
   check('the backup survived the update', (await good('GET', `${S}/backups`)).list.length === 1);
   check('the server has its own user', quiet(`stat -c %U ${GAMES}/1/servers/${id}/server.jar`) === 'zxgame1');
   check('no planted link changed who owns the accounts', quiet(`stat -c '%U %a' ${DATA}/data.json`) === 'zentrix 600', quiet(`ls -la ${DATA}`));
+
+  check('the backup moved to the other drive', quiet(`find /mnt/hdd/zentrixhosting-backups/${id} -name '*.tar.gz' -user zentrix | wc -l`) === '1' && quiet(`find ${DATA}/backups -type f | wc -l`) === '0');
 
   console.log('--- attack this version');
   const now = await attack(id);
@@ -111,6 +117,8 @@ async function main() {
   await until('the restore', async () => (await call('GET', `${S}/files/read?path=world/level.dat`)).d.text === 'my world');
   check('backups restore', true);
   await until('online again', async () => await status(id) === 'online');
+  check('backups go to the other drive', +quiet(`find /mnt/hdd/zentrixhosting-backups/${id} -name '*.tar.gz' | wc -l`) === 2, quiet('ls -laR /mnt/hdd'));
+  check('the mod cannot see that drive', quiet(`nsenter -t $(pgrep -u zxgame1 -f server.jar | head -1) -m -S $(id -u zxgame1) -G $(id -g zxgame1) ls /mnt/hdd/zentrixhosting-backups`).includes('denied'));
   quiet(`rm -f ${GAMES}/1/servers/${id}/saved.txt`);
   sh('systemctl restart zentrixhosting');
   check('a restart lets the server save first', fs.existsSync(`${GAMES}/1/servers/${id}/saved.txt`));
@@ -118,6 +126,16 @@ async function main() {
   await power(id, 'start', 'online');
   await good('POST', `${S}/command`, { command: 'attack ' + lan });
   await until('a process that stays behind', () => quiet('pgrep -u zxgame1 -f "sleep 4321"').match(/^\d/), 30);
+  sh('systemctl stop zentrixhosting; umount /mnt/hdd; systemctl start zentrixhosting');
+  await until('the panel without the drive', async () => (await call('GET', '/api/state')).s === 200);
+  check('without the drive the panel runs and says so', (await good('GET', '/api/node')).backupDisk?.missing === true);
+  await good('POST', `${S}/backups`, {}); await wait(3000);
+  check('without the drive nothing is written to the SSD instead', quiet('ls -A /mnt/hdd') === '');
+  sh('mount -o loop /hdd.img /mnt/hdd; systemctl restart zentrixhosting');
+  await until('the panel', async () => (await call('GET', '/api/state')).s === 200);
+  await power(id, 'start', 'online');
+  await good('POST', `${S}/command`, { command: 'attack ' + lan });
+  await until('a process that stays behind', () => quiet('pgrep -u zxgame1 -f "sleep 4321"').match(/^\d/), 60);
   await good('DELETE', S, { name: 'Evil' });
   await until('the cleanup', () => !quiet('pgrep -u zxgame1 || true') && !fs.readdirSync(`${GAMES}/1`).length && !fs.readdirSync(DATA + '/wipe').length, 30).then(() => check('deleting leaves nothing behind', true), () => check('deleting leaves nothing behind', false, quiet(`pgrep -au zxgame1; ls -la ${GAMES}/1 ${DATA}/wipe; systemctl status zentrix-wipe.path zentrix-wipe.service --no-pager`)));
 

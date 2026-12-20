@@ -4,6 +4,7 @@
 # Options (pass after "bash -s --"):
 #   --port 8080            port for the panel (default 8080)
 #   --domain example.net   serve the panel on https://example.net with a free certificate (installs Caddy)
+#   --backups /mnt/hdd     keep backups on another drive, mounted there (moves the ones you have)
 set -euo pipefail
 
 REPO="${ZENTRIX_REPO:-https://github.com/kappader4/zentrixhosting.git}"
@@ -26,13 +27,15 @@ case "${ID:-}" in ubuntu|debian) ;; *) echo "Warning: only Ubuntu and Debian are
 command -v systemctl >/dev/null || die "systemd is required."
 
 # Keep earlier choices when updating.
-PORT=8080; DOMAIN=""
+PORT=8080; DOMAIN=""; BACKUPS=""
 [ -f "$CONF" ] && . "$CONF"
+ZENTRIX_BACKUPS_OLD="${ZENTRIX_BACKUPS:-}"
 PORT="${ZENTRIX_PORT:-$PORT}"; DOMAIN="${ZENTRIX_DOMAIN:-$DOMAIN}"
 while [ $# -gt 0 ]; do
   case "$1" in
     --port) PORT="$2"; shift 2 ;;
     --domain) DOMAIN="$2"; shift 2 ;;
+    --backups) BACKUPS="${2%/}"; shift 2 ;;
     *) die "Unknown option: $1" ;;
   esac
 done
@@ -42,6 +45,14 @@ UPDATING=0; [ -d "$APP/.git" ] && UPDATING=1
 
 say "Installing system packages"
 export DEBIAN_FRONTEND=noninteractive
+BSTORE="$DATA/backups"
+if [ -n "$BACKUPS" ]; then
+  [[ "$BACKUPS" =~ ^/[A-Za-z0-9._/-]+$ ]] || die "Give the full path of the folder where the drive is mounted, like /mnt/hdd."
+  case "$BACKUPS/" in /home/*|/root/*|/run/*|/tmp/*|/var/lib/zentrix*) die "Mount the drive under /mnt or /srv, not in $BACKUPS." ;; esac
+  mountpoint -q "$BACKUPS" || die "No drive is mounted at $BACKUPS. Mount it there first, or check that it is connected."
+  BSTORE="$BACKUPS/zentrixhosting-backups"
+fi
+
 apt-get update -qq
 apt-get install -y -qq curl ca-certificates git tar gnupg nftables >/dev/null
 
@@ -89,6 +100,8 @@ SOCK=""; [ -n "$DOMAIN" ] && SOCK=/run/zentrixhosting/panel.sock
 cat > "$CONF" <<EOF
 PORT=$PORT
 DOMAIN=$DOMAIN
+BACKUPS=$BACKUPS
+ZENTRIX_BACKUPS=${BACKUPS:+$BSTORE}
 ZENTRIX_PORT=$PORT
 ZENTRIX_HOST=0.0.0.0
 ZENTRIX_SOCKET=$SOCK
@@ -105,12 +118,20 @@ systemctl stop 'zentrix-game@*.service' 2>/dev/null || true
 install -d -o "$RUNAS" -g "$RUNAS" -m 755 "$DATA/java"
 install -d -o "$RUNAS" -g "$RUNAS" -m 700 "$DATA/wipe"
 "$NODE_BIN" "$APP/deploy/migrate.mjs" "$DATA" "$GAMES" "$SLOTS"
+install -d -o "$RUNAS" -g "$RUNAS" -m 700 "$BSTORE"
+BOLD="${ZENTRIX_BACKUPS_OLD:-$DATA/backups}"
+if [ "$BOLD" != "$BSTORE" ] && [ -n "$(ls -A "$BOLD" 2>/dev/null)" ]; then
+  say "Moving your backups to $BSTORE"
+  # The old ones go away only once every byte has been copied.
+  cp -a "$BOLD/." "$BSTORE/" && diff -rq "$BOLD" "$BSTORE" >/dev/null || die "Copying the backups failed. The old ones are still in $BOLD."
+  find "$BOLD" -mindepth 1 -delete
+fi
 
 say "Setting up the system services"
 cat > "/etc/systemd/system/$SVC.service" <<EOF
 [Unit]
 Description=ZentrixHosting game server panel
-After=network-online.target
+After=network-online.target${BACKUPS:+ $(systemd-escape -p --suffix=mount "$BACKUPS")}
 Wants=network-online.target
 
 [Service]
@@ -129,7 +150,7 @@ RuntimeDirectoryMode=0750
 NoNewPrivileges=true
 CapabilityBoundingSet=
 ProtectSystem=strict
-ReadWritePaths=$DATA
+ReadWritePaths=$DATA${BACKUPS:+ -$BSTORE}
 ProtectHome=true
 ProtectProc=invisible
 PrivateTmp=true
@@ -293,5 +314,5 @@ if [ -n "$CODE" ]; then
   echo -e "    Open it and create your owner account with this setup code: ${OR}$CODE${OFF}"
 fi
 echo -e "${DIM}    Logs:   journalctl -u $SVC -f"
-echo -e "    Data:   $DATA"
+echo -e "    Data:   $DATA${BACKUPS:+ (backups: $BSTORE)}"
 echo -e "    Update: run this installer again${OFF}"

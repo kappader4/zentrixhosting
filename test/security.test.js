@@ -163,6 +163,24 @@ test('removing a user or changing a password ends sessions at once', async () =>
   assert.equal((await call('GET', '/api/servers', null, { cookie: g.cookie })).s, 200);
 });
 
+test('a banned account is out at once and stays out', async () => {
+  const f = await friend('bannedguy'), w = await socket(f.cookie);
+  const closed = new Promise(r => w.on('close', r));
+  assert.equal((await owner('POST', `/api/users/${f.id}/ban`, { banned: true })).s, 200);
+  assert.equal((await call('GET', '/api/servers', undefined, { cookie: f.cookie })).s, 401);
+  assert.equal(await Promise.race([closed, wait(5000)]), 4401);
+  const r = await call('POST', '/api/login', { username: f.username, password: f.password });
+  assert.deepEqual([r.s, r.c], [403, '']);
+  assert.equal((await call('POST', '/api/register', { username: f.username, password: pw(3) })).s, 409);
+  assert.equal((await owner('POST', `/api/users/${f.id}/ban`, { banned: false })).s, 200);
+  assert.equal((await call('POST', '/api/login', { username: f.username, password: f.password })).s, 200);
+  const me = (await owner('GET', '/api/state')).d.user.id;
+  assert.equal((await owner('POST', `/api/users/${me}/ban`, { banned: true })).s, 400, 'the owner cannot lock themselves out');
+  const ins = (await owner('GET', '/api/insights')).d;
+  assert.ok(ins.people.find(p => p.username === 'boss').visits > 0);
+  assert.ok(ins.days[0].req > 0);
+});
+
 test('two-factor codes work once, are limited, and cannot be replaced', async () => {
   const f = await friend('twofactor'), o = { cookie: f.cookie };
   const { secret } = (await call('POST', '/api/me/2fa/start', {}, o)).d;

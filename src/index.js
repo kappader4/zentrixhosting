@@ -11,6 +11,7 @@ import { db, persist, persistNow, logActivity, newToken } from './store.js';
 import { HttpError, VERSION } from './util.js';
 import * as auth from './auth.js';
 import * as mail from './mail.js';
+import * as insights from './insights.js';
 import * as srv from './games.js';
 import { shape, cleanMod } from './shape.js';
 import * as backups from './backups.js';
@@ -42,7 +43,7 @@ app.use((req, res, next) => {
   next();
 });
 app.use(express.static(path.join(ROOT, 'public'), { index: false }));
-app.use('/api', express.json({ limit: '1mb' }));
+app.use('/api', insights.measure, express.json({ limit: '1mb' }));
 
 /* ---------- auth middleware ---------- */
 const COOKIE = 'zx_session';
@@ -72,6 +73,7 @@ const server = perm => (req, res, next) => {
 
 /* ---------- session ---------- */
 app.get('/api/state', (req, res) => {
+  if (req.user) insights.visit(req.token, req.user, req.ip?.replace(/^::ffff:(?=\d+\.)/, '') || '', req.get('user-agent') || '');
   const extra = req.user ? { address: db.config.publicAddress || system.publicIp() || system.info().ips[0] || 'your-server-ip', maxRam: Math.floor(os.totalmem() / 1024 ** 3), nextPort: srv.nextPort(), curseforge: cf.hasKey(), requests: req.user.role === 'Owner' ? auth.openRequests().length : 0 } : { registration: !!db.config.registration };
   res.json({ needsSetup: !db.data.users.length, user: auth.publicUser(req.user), panelName: db.config.panelName, version: VERSION, ...extra });
 });
@@ -89,7 +91,7 @@ async function finishLogin(req, res, u, remember) {
   const { pass } = u;
   const t = mail.ticket({
     kind: 'login', userId: u.id, fixed: u.emailVerified,
-    valid: () => db.data.users.includes(u) && u.pass === pass,
+    valid: () => db.data.users.includes(u) && u.pass === pass && !u.banned,
     done: (q, r, email) => { if (email) confirmEmail(u, email); signIn(q, r, u, remember); },
   });
   if (!u.email) return res.json({ ticket: t.id, needEmail: true });
@@ -131,6 +133,7 @@ app.post('/api/login', async (req, res) => {
   if (!await auth.checkPassword(password, (u || waiting)?.pass)) throw new HttpError(401, 'Wrong email, username or password');
   auth.clearLimit(key);
   if (waiting) throw new HttpError(403, 'Your account is waiting for the owner to approve it');
+  if (u.banned) throw new HttpError(403, 'This account is banned from the panel');
   if (u.totp) {
     if (!code) return res.json({ needCode: true });
     useTotp(u, code);
@@ -516,9 +519,20 @@ app.delete('/api/users/:id', owner, (req, res) => {
   if (!u || u.role === 'Owner') throw new HttpError(400, 'Cannot remove that user');
   db.data.users = db.data.users.filter(x => x !== u);
   auth.dropSessions(u.id);
+  insights.forget(u.id);
   logActivity(`${u.username} was removed from the panel`);
   res.json({ ok: true });
 });
+app.post('/api/users/:id/ban', owner, (req, res) => {
+  const u = db.data.users.find(x => x.id === req.params.id);
+  if (!u || u.role === 'Owner') throw new HttpError(400, 'Cannot ban that user');
+  u.banned = req.body.banned === true ? { at: Date.now() } : null;
+  if (u.banned) auth.dropSessions(u.id);
+  persist();
+  logActivity(`${u.username} was ${u.banned ? 'banned' : 'unbanned'}`);
+  res.json(auth.publicUser(u));
+});
+app.get('/api/insights', owner, (req, res) => res.json(insights.report()));
 app.post('/api/invites', owner, (req, res) => {
   const role = friendRole(req.body.role);
   const inv = { token: newToken(), role, name: String(req.body.name || '').slice(0, 24), servers: realServers(req.body.servers), expires: Date.now() + 864e5 };
@@ -624,6 +638,7 @@ wss.on('connection', ws => {
   ws.on('error', () => ws.terminate());
   ws.on('message', raw => {
     let m; try { m = JSON.parse(raw); } catch { return; }
+    if (m?.here === true) return insights.beat(ws.token);
     if (m?.sub === undefined) return;
     ws.sub = null;
     const user = wsUser(ws);
@@ -659,6 +674,7 @@ if (SOCKET) fs.rmSync(SOCKET, { force: true });
 httpServer.listen(SOCKET ? { path: SOCKET } : { port: PORT, host: HOST }, () => {
   if (SOCKET) fs.chmodSync(SOCKET, 0o660); // us and the proxy, not the game servers
   system.watchPublicIp();
+  insights.start();
   console.log(`ZentrixHosting ${VERSION} is running on ${SOCKET || `http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`}`);
   if (!db.data.users.length) console.log(`Setup code for creating the owner account: ${auth.setupCode()}`);
   srv.boot();

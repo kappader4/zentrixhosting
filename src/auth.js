@@ -115,7 +115,7 @@ export function createSession(user, remember) {
 export function userFromToken(token) {
   const s = token && db.data.sessions[tokenKey(token)];
   if (!s || s.expires < Date.now()) return null;
-  return db.data.users.find(u => u.id === s.userId) || null;
+  return db.data.users.find(u => u.id === s.userId && !u.banned) || null;
 }
 export function dropSession(token) { if (token) { delete db.data.sessions[tokenKey(token)]; persist(); } }
 /** Sign a user out everywhere, except the session holding `keep`. */
@@ -145,7 +145,7 @@ export function can(user, perm, serverId) {
 export function need(user, perm, serverId) {
   if (!can(user, perm, serverId)) throw new HttpError(403, 'You do not have permission for that');
 }
-export const publicUser = u => u && ({ id: u.id, username: u.username, role: u.role, servers: u.servers, email: u.email || '', emailVerified: !!u.emailVerified, totp: !!u.totp, lastSeen: u.lastSeen, createdAt: u.createdAt });
+export const publicUser = u => u && ({ id: u.id, username: u.username, role: u.role, servers: u.servers, email: u.email || '', emailVerified: !!u.emailVerified, banned: u.banned || null, totp: !!u.totp, lastSeen: u.lastSeen, createdAt: u.createdAt });
 
 /** Check a new name and password and hash the password. Hashing takes time, so addUser checks the name again. */
 export async function prepare({ username, password }) {

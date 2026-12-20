@@ -15,6 +15,7 @@ A self-hosted web panel for running Minecraft servers with your friends, in the 
 - **Schedules**: daily restarts with a chat warning, backups every few hours, stop when nobody is online, or any command.
 - **Friends**: invite links, a register page where you approve each person, and four roles (Owner, Admin, Moderator, Player) with access per server.
 - **Discord notifications** for crashes, backups and players joining.
+- Insights for the owner: who visits, from which country and device, how long they stay, and how fast the panel answers. All of it stays on your machine.
 - Sign-in codes by email, optional two-factor sign-in with an authenticator app, lockout after wrong passwords, and optional HTTPS with your own domain.
 
 ## Install
@@ -40,6 +41,16 @@ curl -fsSL https://raw.githubusercontent.com/kappader4/zentrixhosting/main/insta
 # Serve the panel on https://panel.example.net (point the domain at your server first)
 curl -fsSL https://raw.githubusercontent.com/kappader4/zentrixhosting/main/install.sh | sudo bash -s -- --domain panel.example.net
 ```
+
+### Servers on the SSD, backups on a hard drive
+
+Game servers live in `/var/lib/zentrixhosting-games`, on the drive Ubuntu is installed on. That should be your fastest one. To keep backups on another drive, mount it (for example at `/mnt/hdd`) and run the installer with:
+
+```bash
+sudo bash install.sh --backups /mnt/hdd
+```
+
+It moves the backups you already have, and later updates remember the choice. If that drive is not connected, the servers still run and only backups stop.
 
 ### Update
 
@@ -110,3 +121,5 @@ Set `ZENTRIX_DATA`, `ZENTRIX_PORT` and `ZENTRIX_HOST` to change where it stores 
 ## License
 
 MIT
+
+Countries are looked up in a list from [DB-IP](https://db-ip.com) (CC BY 4.0).

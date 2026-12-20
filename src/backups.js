@@ -32,6 +32,7 @@ const stamp = () => { const d = new Date(), p = n => String(n).padStart(2, '0');
 const gb = n => (n / 1024 ** 3).toFixed(2) + ' GB';
 /** Keep some disk free: a server must not be able to fill up the panel's disk through its backups. */
 function checkSpace() {
+  if (!fs.existsSync(DIRS.backups)) throw new HttpError(409, 'The drive for backups is not connected');
   const st = fs.statfsSync(DIRS.backups);
   if (st.bavail * st.bsize < 3 * 1024 ** 3) throw new HttpError(409, 'Less than 3 GB of disk space is left. Delete old backups first.');
 }

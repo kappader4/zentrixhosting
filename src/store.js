@@ -6,12 +6,13 @@ import { link } from './link.js';
 export const DATA = path.resolve(process.env.ZENTRIX_DATA || 'data');
 export const DIRS = {
   servers: path.join(DATA, 'servers'),
-  backups: path.join(DATA, 'backups'),
+  backups: process.env.ZENTRIX_BACKUPS || path.join(DATA, 'backups'),
   java: path.join(DATA, 'java'),
   tmp: path.join(DATA, 'tmp'),
 };
-for (const d of [DATA, ...Object.values(DIRS)]) fs.mkdirSync(d, { recursive: true });
-if (process.platform !== 'win32' && !process.env.ZENTRIX_AGENT) for (const [d, mode] of [[DATA, 0o711], [DIRS.java, 0o755], [DIRS.servers, 0o700], [DIRS.backups, 0o700], [DIRS.tmp, 0o700]]) fs.chmodSync(d, mode);
+const own = [DATA, ...Object.values(DIRS)].filter(d => d !== process.env.ZENTRIX_BACKUPS); // the installer makes that one
+for (const d of own) fs.mkdirSync(d, { recursive: true });
+if (process.platform !== 'win32' && !process.env.ZENTRIX_AGENT) for (const [d, mode] of [[DATA, 0o711], [DIRS.java, 0o755], [DIRS.servers, 0o700], [DIRS.backups, 0o700], [DIRS.tmp, 0o700]]) if (own.includes(d)) fs.chmodSync(d, mode);
 
 const file = n => path.join(DATA, n + '.json');
 
@@ -44,6 +45,7 @@ export const db = {
     mail: null,
   }),
   data: load('data', { users: [], requests: [], servers: [], invites: [], sessions: {}, activity: [] }),
+  insights: load('insights', { visits: [], days: {} }),
 };
 
 const timers = {};
