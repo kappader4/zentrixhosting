@@ -37,7 +37,7 @@ async function api(method, url, body, raw) {
   const r = await fetch(url, opt);
   let d = null;
   try { d = await r.json(); } catch { /* empty */ }
-  if (r.status === 401 && S.me && !/login|password|2fa|curseforge/.test(url)) { location.reload(); }
+  if (r.status === 401 && S.me && !/login|password|2fa|curseforge|code/.test(url)) { location.reload(); }
   if (!r.ok) throw new Error(d?.error || `Request failed (${r.status})`);
   return d;
 }
@@ -526,9 +526,9 @@ function vUsers() {
   if (!U) return spinner();
   const names = ids => (ids || []).map(id => byId(id)).filter(Boolean).map(s => `<span class="chip">${esc(s.name)}</span>`).join(' ') || '<span class="mu sm">None</span>';
   return `<div class="ph"><div><h1>Friends &amp; users</h1><p class="mu">Give friends their own login and choose what they can do on each server.</p></div><button class="b p" data-act="invite">${ic('plus')}Invite a friend</button></div>
-  ${U.requests.length ? `<h2 class="sec">Waiting for your approval</h2><div class="card" style="margin-bottom:24px">${U.requests.map(r => `<div class="tr"><div><b>${esc(r.username)}</b><span class="mu sm">${r.note ? esc(r.note) + ' · ' : ''}asked ${ago(r.createdAt)}</span></div><div class="row gap"><button class="b p sm" data-act="rqok" data-v="${esc(r.id)}">Approve</button><button class="b g sm" data-act="rqno" data-v="${esc(r.id)}">Decline</button></div></div>`).join('')}</div>` : ''}
+  ${U.requests.length ? `<h2 class="sec">Waiting for your approval</h2><div class="card" style="margin-bottom:24px">${U.requests.map(r => `<div class="tr"><div><b>${esc(r.username)}</b><span class="mu sm">${r.email ? esc(r.email) + ' · ' : ''}${r.note ? esc(r.note) + ' · ' : ''}asked ${ago(r.createdAt)}</span></div><div class="row gap"><button class="b p sm" data-act="rqok" data-v="${esc(r.id)}">Approve</button><button class="b g sm" data-act="rqno" data-v="${esc(r.id)}">Decline</button></div></div>`).join('')}</div>` : ''}
   <div class="two"><div><div class="card" style="padding:6px 8px"><div class="scroll"><table class="tbl"><thead><tr><th>User</th><th>Role</th><th class="hide-s">Servers</th><th></th></tr></thead><tbody>
-  ${U.users.map(u => `<tr><td><div class="nm">${face(u.username, 34)}<div><b>${esc(u.username)}</b><br><span class="mu sm">${u.lastSeen ? 'Seen ' + ago(u.lastSeen) : 'Never signed in'}${u.totp ? ' · 2FA on' : ''}</span></div></div></td><td>${u.role === 'Owner' ? '<span class="chip o">Owner</span>' : `<select data-role="${u.id}" style="width:auto" aria-label="Role for ${esc(u.username)}">${['Admin', 'Moderator', 'Player'].map(r => `<option ${r === u.role ? 'selected' : ''}>${r}</option>`).join('')}</select>`}</td><td class="hide-s">${u.role === 'Owner' ? '<span class="mu sm">All servers</span>' : names(u.servers)}</td><td class="act">${u.role === 'Owner' ? '' : `<button class="b g sm" data-act="uaccess" data-v="${u.id}">Servers</button><button class="b g sm ib" data-act="urm" data-v="${u.id}" aria-label="Remove ${esc(u.username)}">${ic('trash')}</button>`}</td></tr>`).join('')}
+  ${U.users.map(u => `<tr><td><div class="nm">${face(u.username, 34)}<div><b>${esc(u.username)}</b><br><span class="mu sm">${u.email ? esc(u.email) + ' · ' : ''}${u.lastSeen ? 'Seen ' + ago(u.lastSeen) : 'Never signed in'}${u.totp ? ' · 2FA on' : ''}</span></div></div></td><td>${u.role === 'Owner' ? '<span class="chip o">Owner</span>' : `<select data-role="${u.id}" style="width:auto" aria-label="Role for ${esc(u.username)}">${['Admin', 'Moderator', 'Player'].map(r => `<option ${r === u.role ? 'selected' : ''}>${r}</option>`).join('')}</select>`}</td><td class="hide-s">${u.role === 'Owner' ? '<span class="mu sm">All servers</span>' : names(u.servers)}</td><td class="act">${u.role === 'Owner' ? '' : `<button class="b g sm" data-act="uaccess" data-v="${u.id}">Servers</button><button class="b g sm ib" data-act="urm" data-v="${u.id}" aria-label="Remove ${esc(u.username)}">${ic('trash')}</button>`}</td></tr>`).join('')}
   </tbody></table></div></div>
   ${U.invites.length ? `<h2 class="sec">Open invites</h2><div class="card">${U.invites.map(i => `<div class="tr"><div><b>${esc(i.name || 'Invite')}</b><span class="mu sm">${i.role} · expires ${new Date(i.expires).toLocaleString()}</span></div><div class="row gap"><button class="b sm" data-act="copy" data-v="${esc(location.origin + '/invite/' + i.token)}">${ic('copy')}Copy link</button><button class="b g sm ib" data-act="invdel" data-v="${esc(i.token)}" aria-label="Cancel invite">${ic('x')}</button></div></div>`).join('')}</div>` : ''}</div>
   <div class="card"><h2>What roles can do</h2>${[['Owner', 'Everything, including users, settings and deleting servers'], ['Admin', 'Create servers; power, console, files, mods, backups, schedules and config. Admins can run code inside their game servers through mods and files, so only pick people you trust.'], ['Moderator', 'Console, players, start, stop and restart'], ['Player', 'Start the server and see its status']].map(([r, d]) => `<div class="tr"><div><b>${r}</b><span class="mu sm">${d}</span></div></div>`).join('')}</div></div>`;
@@ -574,6 +574,18 @@ function vSettings() {
    <label class="f"><span>Stay signed in for</span><select id="sdays">${[1, 7, 30, 90].map(d => `<option value="${d}" ${+c.sessionDays === d ? 'selected' : ''}>${d} day${d > 1 ? 's' : ''}</option>`).join('')}</select></label>
    <p class="mu sm">Turn on two-factor sign-in for your own account under <a href="#account">My account</a>.</p>
    <button class="b p" data-act="savesec">Save</button></div></div>
+  <div class="card mt" style="display:grid;gap:14px"><div class="tr"><div><h2 style="margin:0">Email codes at sign-in</h2><span class="mu sm">Everyone gets a code by email each time they sign in.</span></div>${c.mailOn ? '<span class="chip mr">On</span>' : '<span class="chip">Off</span>'}</div>
+   ${c.mail && !c.mailOn ? '<div class="warn sm">Paused by the file no-email-codes on the server. Delete that file to turn the codes back on.</div>' : ''}
+   <p class="mu sm">The panel needs a mail account to send from. For Gmail and iCloud, make an app password in your account’s security settings and use that, not your normal password.</p>
+   <div class="row gap"><button class="b g sm" data-act="mailprov" data-v="gmail">Gmail</button><button class="b g sm" data-act="mailprov" data-v="icloud">iCloud</button><button class="b g sm" data-act="mailprov" data-v="other">Other</button></div>
+   <div class="grid g2"><label class="f"><span>Mail server</span><input id="mh" value="${esc(c.mail?.host || '')}" placeholder="smtp.gmail.com"></label>
+   <label class="f"><span>Port</span><input id="mp" inputmode="numeric" value="${esc(c.mail?.port || 465)}"></label>
+   <label class="f"><span>Mail account</span><input id="mu" value="${esc(c.mail?.user || '')}" placeholder="you@gmail.com" autocomplete="off"></label>
+   <label class="f"><span>App password</span><input id="mw" type="password" autocomplete="off" placeholder="${c.mail ? 'Leave empty to keep the saved one' : ''}"></label>
+   <label class="f"><span>Send from (optional)</span><input id="mf" value="${esc(c.mail?.from || '')}" placeholder="Same as the mail account"></label>
+   <label class="f"><span>Your own email, for the test code</span><input id="me" type="email" value="${esc(S.me.email)}"></label>
+   <label class="f"><span>Your panel password</span><input id="mo" type="password" autocomplete="current-password"></label></div>
+   <div class="row gap"><button class="b p" data-act="mailsend">${c.mail ? 'Save and send a test code' : 'Send a test code'}</button>${c.mail ? '<button class="b g" data-act="mailoff">Turn off</button>' : ''}</div></div>
   <div class="card mt"><h2>Install or update on Ubuntu</h2><p class="mu" style="margin-bottom:12px">Running this again updates the panel and keeps your servers and settings.</p><div class="code"><pre>${cmd}</pre><button class="b sm" data-act="copy" data-v="${cmd}">${ic('copy')}Copy</button></div></div>`;
 }
 function vAccount() {
@@ -583,10 +595,14 @@ function vAccount() {
    <label class="f"><span>Current password</span><input id="pw0" type="password" autocomplete="current-password"></label>
    <label class="f"><span>New password</span><input id="pw1" type="password" autocomplete="new-password" minlength="10"><span class="sm">At least 10 characters. Your other devices are signed out.</span></label>
    <button class="b p" type="submit">Change password</button></form>
-  <div class="card" style="display:grid;gap:14px"><h2 style="margin:0">Two-factor sign-in</h2>
+  <form class="card" id="emform" style="display:grid;gap:14px"><h2 style="margin:0">Email</h2>
+   <label class="f"><span>Email address ${me.emailVerified ? '<span class="chip mr">Confirmed</span>' : ''}</span><input id="em" type="email" autocomplete="email" value="${esc(me.email)}"></label>
+   <label class="f"><span>Your password</span><input id="emp" type="password" autocomplete="current-password"></label>
+   <button class="b p" type="submit">Change email</button></form>
+  <div class="card" style="display:grid;gap:14px"><h2 style="margin:0">Two-factor sign-in <span class="mu sm">optional</span></h2>
    ${me.totp ? `<p class="mu">On. You enter a code from your authenticator app when you sign in.</p><label class="f"><span>Code from your app, to turn it off</span><input id="tf" inputmode="numeric" autocomplete="one-time-code"></label><button class="b d" data-act="2faoff">Turn off</button>`
     : S.totp ? `<p class="mu">In your authenticator app (Google Authenticator, Aegis, 1Password…), add an account by entering this key:</p><div class="code"><pre>${esc(S.totp.secret.replace(/(.{4})/g, '$1 ').trim())}</pre><button class="b sm" data-act="copy" data-v="${esc(S.totp.secret)}">${ic('copy')}Copy</button></div><label class="f"><span>Then type the 6-digit code it shows</span><input id="tf" inputmode="numeric" autocomplete="one-time-code"></label><button class="b p" data-act="2faon">Turn on</button>`
-    : `<p class="mu">Ask for a code from your phone each time you sign in.</p><button class="b p" data-act="2fastart">Set up</button>`}</div></div>`;
+    : `<p class="mu">Also ask for a code from an authenticator app on your phone each time you sign in.</p><button class="b p" data-act="2fastart">Set up</button>`}</div></div>`;
 }
 
 /* ================= router ================= */
@@ -714,6 +730,13 @@ const A = {
   uaccess2: async v => { if (await attempt(() => PATCH(`/api/users/${v}`, { servers: [...document.querySelectorAll('.usrv:checked')].map(c => c.value) }), 'Saved')) { closeM(); S.users = await GET('/api/users'); render(); } },
   urm: v => { const u = S.users.users.find(x => x.id === v); confirmBox(`Remove ${u.username}?`, 'They are signed out and can no longer use the panel.', 'urm2', v, 'Remove', true); },
   urm2: async v => { if (await attempt(() => DEL(`/api/users/${v}`))) { closeM(); S.users = await GET('/api/users'); render(); } },
+  resend: async () => { const r = await attempt(() => POST('/api/code/send', { ticket: tick.ticket }), 'A new code is on its way'); if (r) nextStep(r); },
+  otheremail: () => { loginMode = 'email'; loginScreen(); },
+  mailprov: v => { const [h, p] = { gmail: ['smtp.gmail.com', 465], icloud: ['smtp.mail.me.com', 587], other: ['', 587] }[v]; $('#mh').value = h; $('#mp').value = p; $(h ? '#mu' : '#mh').focus(); },
+  mailsend: async () => { const r = await attempt(() => POST('/api/settings/mail', { host: $('#mh').value, port: $('#mp').value, user: $('#mu').value, pass: $('#mw').value, from: $('#mf').value, email: $('#me').value, password: $('#mo').value })); if (r) { S.codeFor = { ...r, what: 'mail' }; askCode(r, 'Then everyone gets a code by email when they sign in.'); } },
+  mailoff: () => modal('Turn off email codes?', `<p class="mu">A password alone is then enough to sign in, for everyone without an authenticator app.</p><label class="f"><span>Your password</span><input id="mo2" type="password" autocomplete="current-password"></label><div class="macts"><button class="b g" data-act="close">Cancel</button><button class="b d" data-act="mailoff2">Turn off</button></div>`),
+  mailoff2: async () => { if (await attempt(() => POST('/api/settings/mail/off', { password: $('#mo2').value }), 'Email codes are off')) { closeM(); S.settings = await GET('/api/settings'); render(); } },
+  entercode: async () => { const r = await attempt(() => POST('/api/code', { ticket: S.codeFor.ticket, code: $('#mc').value }), 'Done'); if (!r) return; S.me = r.user; closeM(); if (S.codeFor.what === 'mail') S.settings = await GET('/api/settings'); S.codeFor = null; render(); },
   savekey: async () => { const k = $('#cfk').value.trim(); if (!k) return toast('Paste a key first', true); if (await attempt(() => PATCH('/api/settings', { curseforgeKey: k }))) { S.st.curseforge = true; await A.testkey(); S.settings = await GET('/api/settings'); render(); } },
   testkey: async () => attempt(() => POST('/api/settings/test-curseforge'), 'The CurseForge key works'),
   savegen: async () => { if (await attempt(() => PATCH('/api/settings', { panelName: $('#pn').value, publicAddress: $('#pa').value }), 'Saved')) { S.st = await GET('/api/state'); render(); } },
@@ -739,7 +762,7 @@ document.addEventListener('click', e => {
   const t = e.target.closest('[data-act]');
   if (!t || t.disabled) return;
   const f = A[t.dataset.act];
-  if (f) { if (t.tagName === 'BUTTON') e.preventDefault(); f(t.dataset.v, t, e); }
+  if (f) { if (t.tagName === 'BUTTON' || t.getAttribute('href') === '#') e.preventDefault(); f(t.dataset.v, t, e); }
 });
 let qT;
 document.addEventListener('input', e => {
@@ -788,12 +811,15 @@ document.addEventListener('submit', async e => {
   if (id === 'wqf') { S.wz.hits = null; S.wz.err = ''; $('#wpl').innerHTML = packHits(); wzLoad(); }
   if (id === 'gsf') { const v = $('#gs').value.trim(); S.br.q = v; S.br.hits = null; $('#gs').value = ''; if (location.hash === '#browse') brSearch(); else location.hash = 'browse'; }
   if (id === 'pwform') { if (await attempt(() => POST('/api/me/password', { current: $('#pw0').value, next: $('#pw1').value }), 'Password changed')) { $('#pw0').value = ''; $('#pw1').value = ''; } }
+  if (id === 'emform') { const r = await attempt(() => POST('/api/me/email', { email: $('#em').value, password: $('#emp').value })); if (r?.ticket) { S.codeFor = r; askCode(r, 'Enter the code to use this address.'); } else if (r) { S.me = r.user; toast('Email saved'); $('#emp').value = ''; render(); } }
   if (id === 'lform') loginSubmit();
 });
 document.addEventListener('keydown', e => { if (e.target.id === 'cmd') tcKey(e); if (e.key === 'Escape') { closeM(); $('#side').classList.remove('open'); } });
 
 /* ================= sign-in screens ================= */
-let loginMode = 'login', invite = null, needCode = false;
+const askCode = (r, text) => { modal('Check your email', `<p class="mu">${text}</p>${codeField('mc', r.sentTo)}<div class="macts"><button class="b g" data-act="close">Cancel</button><button class="b p" data-act="entercode">Confirm</button></div>`); $('#mc').focus(); };
+let loginMode = 'login', invite = null, needCode = false, tick = null;
+const codeField = (id, to) => `<label class="f"><span>Code from the email</span><input id="${id}" inputmode="numeric" autocomplete="one-time-code" maxlength="10" placeholder="123456"><span class="sm">Sent to ${esc(to)}. It can take a minute. Also look in your spam folder.</span></label>`;
 // Passwords typed on a plain http page can be read along the way, unless it stays inside the home network.
 const exposed = () => location.protocol === 'http:' && !/^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|\[)|\.local$/.test(location.hostname) && location.hostname.includes('.');
 const PWHELP = 'At least 10 characters. Use one you have nowhere else.';
@@ -801,23 +827,33 @@ function loginScreen() {
   $('#app').hidden = true;
   $('#login').hidden = false;
   const b = $('#lbody');
-  if (loginMode === 'setup') b.innerHTML = `<h2 style="text-align:center;margin:0">Welcome</h2><p class="mu" style="text-align:center">Create the owner account for this panel.</p>
-   <label class="f"><span>Setup code</span><input id="ls" autocomplete="off" placeholder="XXXX-XXXX-XXXX"><span class="sm">The installer shows it. Or run: sudo cat /var/lib/zentrixhosting/setup-code</span></label><label class="f"><span>Username</span><input id="lu" autocomplete="username"></label><label class="f"><span>Password</span><input id="lp" type="password" autocomplete="new-password" minlength="10"><span class="sm">${PWHELP}</span></label><label class="f"><span>Password again</span><input id="lp2" type="password" autocomplete="new-password"></label><button class="b p" type="submit">Create account</button>`;
+  if (loginMode === 'email') b.innerHTML = `<h2 style="text-align:center;margin:0">Add your email</h2><p class="mu" style="text-align:center">Your account needs an email address. It is used to check that it is really you who signs in.</p><label class="f"><span>Email</span><input id="le" type="email" autocomplete="email" maxlength="200" required></label><button class="b p" type="submit">Continue</button><p class="mu sm" style="text-align:center"><a href="/">Cancel</a></p>`;
+  else if (loginMode === 'code') b.innerHTML = `<h2 style="text-align:center;margin:0">Check your email</h2>${codeField('lm', tick.sentTo)}<button class="b p" type="submit">Continue</button><p class="mu sm" style="text-align:center"><a href="#" data-act="resend">Send a new code</a>${tick.canChange ? ' · <a href="#" data-act="otheremail">Use another address</a>' : ''} · <a href="/">Cancel</a></p>`;
+  else if (loginMode === 'setup') b.innerHTML = `<h2 style="text-align:center;margin:0">Welcome</h2><p class="mu" style="text-align:center">Create the owner account for this panel.</p>
+   <label class="f"><span>Setup code</span><input id="ls" autocomplete="off" placeholder="XXXX-XXXX-XXXX"><span class="sm">The installer shows it. Or run: sudo cat /var/lib/zentrixhosting/setup-code</span></label><label class="f"><span>Username</span><input id="lu" autocomplete="username"></label><label class="f"><span>Email</span><input id="le" type="email" autocomplete="email" maxlength="200" required></label><label class="f"><span>Password</span><input id="lp" type="password" autocomplete="new-password" minlength="10"><span class="sm">${PWHELP}</span></label><label class="f"><span>Password again</span><input id="lp2" type="password" autocomplete="new-password"></label><button class="b p" type="submit">Create account</button>`;
   else if (loginMode === 'invite') b.innerHTML = invite?.valid ? `<h2 style="text-align:center;margin:0">You are invited</h2><p class="mu" style="text-align:center">Pick a username and password to join as ${esc(invite.role)}.</p>
-   <label class="f"><span>Username</span><input id="lu" autocomplete="username" value="${esc(invite.name || '')}"></label><label class="f"><span>Password</span><input id="lp" type="password" autocomplete="new-password" minlength="10"><span class="sm">${PWHELP}</span></label><button class="b p" type="submit">Join</button>`
+   <label class="f"><span>Username</span><input id="lu" autocomplete="username" value="${esc(invite.name || '')}"></label><label class="f"><span>Email</span><input id="le" type="email" autocomplete="email" maxlength="200" required></label><label class="f"><span>Password</span><input id="lp" type="password" autocomplete="new-password" minlength="10"><span class="sm">${PWHELP}</span></label><button class="b p" type="submit">Join</button>`
     : `<h2 style="text-align:center;margin:0">This invite has expired</h2><p class="mu" style="text-align:center">Ask for a new link.</p><a class="b" href="/">Go to sign in</a>`;
   else if (loginMode === 'register') b.innerHTML = !S.st.registration ? `<h2 style="text-align:center;margin:0">Registration is off</h2><p class="mu" style="text-align:center">Ask the owner for an invite link.</p><a class="b" href="/">Go to sign in</a>`
     : `<h2 style="text-align:center;margin:0">Create an account</h2><p class="mu" style="text-align:center">The owner approves new accounts before they can sign in.</p>
-   <label class="f"><span>Username</span><input id="lu" autocomplete="username" minlength="3" maxlength="24" required></label><label class="f"><span>Password</span><input id="lp" type="password" autocomplete="new-password" minlength="10" maxlength="200" required><span class="sm">${PWHELP}</span></label><label class="f"><span>Password again</span><input id="lp2" type="password" autocomplete="new-password" required></label>
+   <label class="f"><span>Username</span><input id="lu" autocomplete="username" minlength="3" maxlength="24" required></label><label class="f"><span>Email</span><input id="le" type="email" autocomplete="email" maxlength="200" required></label><label class="f"><span>Password</span><input id="lp" type="password" autocomplete="new-password" minlength="10" maxlength="200" required><span class="sm">${PWHELP}</span></label><label class="f"><span>Password again</span><input id="lp2" type="password" autocomplete="new-password" required></label>
    <label class="f"><span>Who are you? (optional)</span><input id="ln" maxlength="100" placeholder="Max from school"><span class="sm">Helps the owner recognise you.</span></label><button class="b p" type="submit">Ask for an account</button><p class="mu sm" style="text-align:center">Already have one? <a href="/">Sign in</a></p>`;
   else if (loginMode === 'sent') b.innerHTML = `<h2 style="text-align:center;margin:0">Request sent</h2><p class="mu" style="text-align:center">Once the owner approves your account, sign in with the username and password you just chose.</p><a class="b p" href="/">Go to sign in</a>`;
   else b.innerHTML = `<p class="mu" style="text-align:center">Sign in to ${esc(S.st.panelName)}</p>
-   <label class="f"><span>Username</span><input id="lu" autocomplete="username"></label><label class="f"><span>Password</span><input id="lp" type="password" autocomplete="current-password"></label>
+   <label class="f"><span>Email or username</span><input id="lu" autocomplete="username"></label><label class="f"><span>Password</span><input id="lp" type="password" autocomplete="current-password"></label>
    ${needCode ? '<label class="f"><span>Code from your authenticator app</span><input id="lc" inputmode="numeric" autocomplete="one-time-code"></label>' : ''}
    <label class="row sm mu"><input type="checkbox" id="lr" checked> Keep me signed in</label><button class="b p" type="submit">Sign in</button>${S.st.registration ? '<p class="mu sm" style="text-align:center">New here? <a href="/register">Create an account</a></p>' : ''}`;
   if (exposed()) b.insertAdjacentHTML('afterbegin', '<div class="warn sm">This page is not encrypted, so others on the way could read your password. Ask the owner to set up HTTPS.</div>');
   b.insertAdjacentHTML('beforeend', '<p class="err" id="lerr" role="alert"></p>');
   b.querySelector('input')?.focus();
+}
+/** Show the next step of signing in, if there is one. */
+function nextStep(r) {
+  if (!r?.ticket) return false;
+  tick = { ...tick, ...r };
+  loginMode = r.needEmail ? 'email' : 'code';
+  loginScreen();
+  return true;
 }
 async function loginSubmit() {
   const err = m => { $('#lerr').textContent = m; };
@@ -826,21 +862,28 @@ async function loginSubmit() {
   btn.disabled = true;
   err('');
   try {
-    if (loginMode === 'setup') {
+    if (loginMode === 'email') {
+      if (nextStep(await POST('/api/code/send', { ticket: tick.ticket, email: $('#le').value }))) return;
+    } else if (loginMode === 'code') {
+      await POST('/api/code', { ticket: tick.ticket, code: $('#lm').value });
+      tick = null;
+    } else if (loginMode === 'setup') {
       if ($('#lp').value !== $('#lp2').value) return err('The passwords do not match');
-      await POST('/api/setup', { code: $('#ls').value, username: $('#lu').value.trim(), password: $('#lp').value });
+      await POST('/api/setup', { code: $('#ls').value, username: $('#lu').value.trim(), email: $('#le').value, password: $('#lp').value });
     } else if (loginMode === 'register') {
       if ($('#lp').value !== $('#lp2').value) return err('The passwords do not match');
-      await POST('/api/register', { username: $('#lu').value.trim(), password: $('#lp').value, note: $('#ln').value });
+      await POST('/api/register', { username: $('#lu').value.trim(), email: $('#le').value, password: $('#lp').value, note: $('#ln').value });
       loginMode = 'sent';
       return loginScreen();
     } else if (loginMode === 'invite') {
-      await POST(`/api/invite/${invite.token}`, { username: $('#lu').value.trim(), password: $('#lp').value });
+      const r = await POST(`/api/invite/${invite.token}`, { username: $('#lu').value.trim(), email: $('#le').value, password: $('#lp').value });
       history.replaceState(null, '', '/');
+      if (nextStep(r)) return;
     } else {
       const u = $('#lu').value.trim(), p = $('#lp').value;
       const r = await POST('/api/login', { username: u, password: p, code: $('#lc')?.value, remember: $('#lr').checked });
       if (r.needCode) { needCode = true; loginScreen(); $('#lu').value = u; $('#lp').value = p; $('#lc').focus(); return; }
+      if (nextStep(r)) return;
     }
     await boot();
   } catch (e) { err(e.message); } finally { btn.disabled = false; }

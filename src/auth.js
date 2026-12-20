@@ -145,7 +145,7 @@ export function can(user, perm, serverId) {
 export function need(user, perm, serverId) {
   if (!can(user, perm, serverId)) throw new HttpError(403, 'You do not have permission for that');
 }
-export const publicUser = u => u && ({ id: u.id, username: u.username, role: u.role, servers: u.servers, totp: !!u.totp, lastSeen: u.lastSeen, createdAt: u.createdAt });
+export const publicUser = u => u && ({ id: u.id, username: u.username, role: u.role, servers: u.servers, email: u.email || '', emailVerified: !!u.emailVerified, totp: !!u.totp, lastSeen: u.lastSeen, createdAt: u.createdAt });
 
 /** Check a new name and password and hash the password. Hashing takes time, so addUser checks the name again. */
 export async function prepare({ username, password }) {
@@ -154,9 +154,9 @@ export async function prepare({ username, password }) {
   nameFree(username);
   return { username, pass: await hashPassword(password) };
 }
-export function addUser({ username, pass, role, servers = [] }) {
+export function addUser({ username, pass, email, role, servers = [] }) {
   nameFree(username);
-  const u = { id: id(10), username, pass, role, servers, createdAt: Date.now(), lastSeen: null, totp: null };
+  const u = { id: id(10), username, pass, email, emailVerified: false, role, servers, createdAt: Date.now(), lastSeen: null, totp: null };
   db.data.users.push(u);
   persist();
   return u;
@@ -170,10 +170,10 @@ export function openRequests() {
   return fresh;
 }
 export const requestsFull = () => openRequests().length >= MAX_REQUESTS;
-export function addRequest({ username, pass, note }) {
+export function addRequest({ username, pass, email, note }) {
   if (requestsFull()) throw new HttpError(503, 'Too many people are waiting for approval. Ask the owner for an invite link.');
   nameFree(username);
-  db.data.requests.push({ id: id(10), username, pass, note, createdAt: Date.now() });
+  db.data.requests.push({ id: id(10), username, pass, email, note, createdAt: Date.now() });
   persist();
 }
 export function takeRequest(rid) {

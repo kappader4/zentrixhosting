@@ -7,7 +7,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import AdmZip from 'adm-zip';
 
-export const VERSION = '0.3.0';
+export const VERSION = '0.1.3';
 export const UA = `kappader4/zentrixhosting/${VERSION} (github.com/kappader4/zentrixhosting)`;
 
 export const sleep = ms => new Promise(r => setTimeout(r, ms));

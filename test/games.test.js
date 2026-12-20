@@ -27,7 +27,7 @@ async function panel(t, port, env = {}) {
     let d; try { d = JSON.parse(text); } catch { d = text; }
     return { s: r.status, d };
   };
-  const r = await call('POST', '/api/setup', { username: 'boss', password: 'dummy-Pw-1-x7', code: fs.readFileSync(path.join(data, 'setup-code'), 'utf8') });
+  const r = await call('POST', '/api/setup', { username: 'boss', email: 'boss@example.com', password: 'dummy-Pw-1-x7', code: fs.readFileSync(path.join(data, 'setup-code'), 'utf8') });
   assert.equal(r.s, 200, JSON.stringify(r.d));
   return { call, data, p };
 }

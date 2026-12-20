@@ -10,6 +10,7 @@ import { WebSocketServer } from 'ws';
 import { db, persist, persistNow, logActivity, newToken } from './store.js';
 import { HttpError, VERSION } from './util.js';
 import * as auth from './auth.js';
+import * as mail from './mail.js';
 import * as srv from './games.js';
 import { shape, cleanMod } from './shape.js';
 import * as backups from './backups.js';
@@ -82,6 +83,25 @@ function signIn(req, res, u, remember) {
   setCookie(req, res, token, maxAge);
   res.json({ user: auth.publicUser(u) });
 }
+/** The password is right. Now the email: ask for one if the account has none, then for the code sent to it. */
+async function finishLogin(req, res, u, remember) {
+  if (!mail.mailOn() && u.email) return signIn(req, res, u, remember);
+  const { pass } = u;
+  const t = mail.ticket({
+    kind: 'login', userId: u.id, fixed: u.emailVerified,
+    valid: () => db.data.users.includes(u) && u.pass === pass,
+    done: (q, r, email) => { if (email) confirmEmail(u, email); signIn(q, r, u, remember); },
+  });
+  if (!u.email) return res.json({ ticket: t.id, needEmail: true });
+  res.json(await mail.sendCode(t, u.email, req.ipKey));
+}
+/** Whoever proves they can read an address gets it. Nobody can block one by just typing it in somewhere. */
+function confirmEmail(u, email) {
+  if (db.data.users.some(x => x !== u && x.emailVerified && x.email === email)) throw new HttpError(409, 'Another account already uses that email address');
+  for (const x of db.data.users) if (x !== u && x.email === email) x.email = '';
+  Object.assign(u, { email, emailVerified: true });
+  persist();
+}
 const signupLimit = req => auth.limit(`signup|${req.ipKey}`, 10, 60);
 const notSetUp = () => { if (db.data.users.length) throw new HttpError(409, 'The panel is already set up'); };
 
@@ -89,9 +109,10 @@ app.post('/api/setup', async (req, res) => {
   notSetUp();
   signupLimit(req);
   auth.checkSetupCode(req.body.code);
+  const email = mail.validEmail(req.body.email);
   const who = await auth.prepare(req.body);
   notSetUp(); // someone else may have finished while we were hashing
-  const u = auth.addUser({ ...who, role: 'Owner' });
+  const u = auth.addUser({ ...who, email, role: 'Owner' });
   auth.dropSetupCode();
   logActivity(`${u.username} set up the panel`);
   signIn(req, res, u, true);
@@ -99,14 +120,15 @@ app.post('/api/setup', async (req, res) => {
 
 app.post('/api/login', async (req, res) => {
   const { username = '', password = '', code, remember } = req.body;
-  const name = String(username).toLowerCase().slice(0, 24);
-  const key = `login|${name}|${req.ipKey}`;
+  const name = String(username).trim().toLowerCase().slice(0, 200);
+  const byEmail = name.includes('@') ? db.data.users.filter(x => x.email === name) : [];
+  const u = db.data.users.find(x => x.username.toLowerCase() === name) || byEmail.find(x => x.emailVerified) || (byEmail.length === 1 ? byEmail[0] : undefined);
+  const key = `login|${u?.id || name}|${req.ipKey}`; // the same count for the name and the email
   // Counted before checking, so many tries at once cannot slip past the limit.
   auth.limit(`login|${req.ipKey}`, 30, 15);
   if (db.config.lockAfterFailures) auth.limit(key, 5, 15, 'Too many wrong passwords. Try again in 15 minutes.');
-  const u = db.data.users.find(x => x.username.toLowerCase() === name);
-  const waiting = !u && auth.openRequests().find(x => x.username.toLowerCase() === name);
-  if (!await auth.checkPassword(password, (u || waiting)?.pass)) throw new HttpError(401, 'Wrong username or password');
+  const waiting = !u && auth.openRequests().find(x => x.username.toLowerCase() === name || x.email === name);
+  if (!await auth.checkPassword(password, (u || waiting)?.pass)) throw new HttpError(401, 'Wrong email, username or password');
   auth.clearLimit(key);
   if (waiting) throw new HttpError(403, 'Your account is waiting for the owner to approve it');
   if (u.totp) {
@@ -114,7 +136,36 @@ app.post('/api/login', async (req, res) => {
     useTotp(u, code);
   }
   if (auth.isOldHash(u.pass)) u.pass = await auth.hashPassword(password);
-  signIn(req, res, u, remember !== false);
+  await finishLogin(req, res, u, remember !== false);
+});
+/** Where the rest of any email check happens: at sign-in, when changing the address, and when setting up mail. */
+const ticketOf = req => {
+  auth.limit(`ticket|${req.ipKey}`, 60, 15);
+  const t = mail.find(req.body.ticket);
+  if (t.kind !== 'login' && req.user?.id !== t.userId) throw new HttpError(401, 'Please sign in');
+  return t;
+};
+app.post('/api/code/send', async (req, res) => {
+  const t = ticketOf(req);
+  let email = t.email || db.data.users.find(u => u.id === t.userId).email;
+  if (req.body.email !== undefined) {
+    // Once an address is proven, a stolen password alone must not be enough to change it.
+    if (t.kind !== 'login' || t.fixed) throw new HttpError(403, 'The email address of this account cannot be changed here');
+    email = mail.validEmail(req.body.email);
+  }
+  if (!email) throw new HttpError(400, 'Enter a valid email address');
+  if (!mail.mailOn() && t.kind === 'login') {
+    mail.close(t);
+    const u = db.data.users.find(x => x.id === t.userId);
+    if (!u.emailVerified) { u.email = email; persist(); }
+    return t.done(req, res);
+  }
+  res.json(await mail.sendCode(t, email, req.ipKey));
+});
+app.post('/api/code', (req, res) => {
+  const t = ticketOf(req);
+  mail.checkCode(t, req.body.code);
+  t.done(req, res, t.email);
 });
 /** Check a two-factor code. Limited per account, and each code works once. */
 function useTotp(u, code) {
@@ -137,8 +188,9 @@ app.post('/api/register', async (req, res) => {
   if (!db.data.users.length) throw new HttpError(409, 'The panel is not set up yet');
   signupLimit(req);
   if (auth.requestsFull()) throw new HttpError(503, 'Too many people are waiting for approval. Ask the owner for an invite link.');
+  const email = mail.validEmail(req.body.email);
   const who = await auth.prepare(req.body);
-  auth.addRequest({ ...who, note: String(req.body.note || '').replace(/\s+/g, ' ').trim().slice(0, 100) });
+  auth.addRequest({ ...who, email, note: String(req.body.note || '').replace(/\s+/g, ' ').trim().slice(0, 100) });
   // Deliberately no session: an account exists only once the owner approves it.
   res.json({ pending: true });
 });
@@ -155,12 +207,13 @@ app.post('/api/invite/:token', async (req, res) => {
     return inv;
   };
   find();
+  const email = mail.validEmail(req.body.email);
   const who = await auth.prepare(req.body);
   const inv = find(); // it works once, also for two people using it at the same moment
-  const u = auth.addUser({ ...who, role: inv.role, servers: inv.servers.filter(id => db.data.servers.some(s => s.id === id)) });
+  const u = auth.addUser({ ...who, email, role: inv.role, servers: inv.servers.filter(id => db.data.servers.some(s => s.id === id)) });
   db.data.invites = db.data.invites.filter(i => i !== inv);
   logActivity(`${u.username} joined the panel as ${u.role}`);
-  signIn(req, res, u, true);
+  await finishLogin(req, res, u, true);
 });
 
 app.use('/api', signedIn);
@@ -175,6 +228,27 @@ app.post('/api/me/password', async (req, res) => {
   req.user.pass = await auth.hashPassword(req.body.next);
   auth.dropSessions(req.user.id, req.token);
   res.json({ ok: true });
+});
+/** Check the password again before something that could lock the real user out. */
+async function samePassword(req) {
+  const key = `mypw|${req.user.id}`;
+  auth.limit(key, 5, 15);
+  if (!await auth.checkPassword(req.body.password, req.user.pass)) throw new HttpError(403, 'Your password is wrong');
+  auth.clearLimit(key);
+}
+app.post('/api/me/email', async (req, res) => {
+  const u = req.user, email = mail.validEmail(req.body.email);
+  await samePassword(req);
+  if (!mail.mailOn()) { Object.assign(u, { email, emailVerified: false }); persist(); return res.json({ user: auth.publicUser(u) }); }
+  const { pass } = u;
+  const t = mail.ticket({ kind: 'email', userId: u.id, valid: () => db.data.users.includes(u) && u.pass === pass, done: (q, r, to) => {
+    const before = u.emailVerified && u.email;
+    confirmEmail(u, to);
+    auth.dropSessions(u.id, q.token);
+    if (before && before !== to) mail.send(before, `Your ${db.config.panelName} email address was changed`, `The account ${u.username} now uses another email address. If this was not you, tell the owner of the panel.`).catch(() => {});
+    r.json({ user: auth.publicUser(u) });
+  } });
+  res.json(await mail.sendCode(t, email, req.ipKey));
 });
 const no2fa = req => { if (req.user.totp) throw new HttpError(409, 'Two-factor sign-in is already on. Turn it off first.'); };
 app.post('/api/me/2fa/start', (req, res) => {
@@ -417,13 +491,13 @@ app.get('/api/meta/mc', async (req, res) => res.json(await loaders.mcVersions(St
 app.get('/api/meta/loader', async (req, res) => res.json(await loaders.loaderVersions(String(req.query.type), String(req.query.mc))));
 
 /* ---------- users ---------- */
-app.get('/api/users', owner, (req, res) => res.json({ users: db.data.users.map(auth.publicUser), requests: auth.openRequests().map(({ id, username, note, createdAt }) => ({ id, username, note, createdAt })), invites: db.data.invites.filter(i => i.expires > Date.now()).map(i => ({ token: i.token, role: i.role, name: i.name, expires: i.expires })) }));
+app.get('/api/users', owner, (req, res) => res.json({ users: db.data.users.map(auth.publicUser), requests: auth.openRequests().map(({ id, username, email, note, createdAt }) => ({ id, username, email, note, createdAt })), invites: db.data.invites.filter(i => i.expires > Date.now()).map(i => ({ token: i.token, role: i.role, name: i.name, expires: i.expires })) }));
 const friendRole = role => { if (!Object.hasOwn(auth.ROLES, String(role)) || role === 'Owner') throw new HttpError(400, 'Unknown role'); return role; };
 const realServers = list => (Array.isArray(list) ? list : []).filter(id => db.data.servers.some(s => s.id === id));
 app.post('/api/requests/:id/approve', owner, (req, res) => {
   const role = friendRole(req.body.role);
-  const { username, pass } = auth.takeRequest(req.params.id);
-  const u = auth.addUser({ username, pass, role, servers: realServers(req.body.servers) });
+  const { username, pass, email } = auth.takeRequest(req.params.id);
+  const u = auth.addUser({ username, pass, email, role, servers: realServers(req.body.servers) });
   logActivity(`${u.username} was approved as ${u.role}`);
   res.json(auth.publicUser(u));
 });
@@ -464,8 +538,33 @@ app.get('/api/node', async (req, res) => {
   res.json({ ...system.info(), isolated: srv.isolated, servers: await Promise.all(db.data.servers.map(async s => ({ id: s.id, name: s.name, port: s.port, java: s.java, disk: await srv.diskUsage(s) }))) });
 });
 app.get('/api/settings', owner, (req, res) => {
-  const { curseforgeKey, ...rest } = db.config;
-  res.json({ ...rest, hasCurseforgeKey: !!curseforgeKey });
+  const { curseforgeKey, mail: m, ...rest } = db.config;
+  res.json({ ...rest, hasCurseforgeKey: !!curseforgeKey, mail: m && { host: m.host, port: m.port, user: m.user, from: m.from }, mailOn: mail.mailOn() });
+});
+/** Nothing changes until the owner typed in a code that really arrived, so a typo cannot lock everyone out. */
+app.post('/api/settings/mail', owner, async (req, res) => {
+  const b = req.body, u = req.user, old = db.config.mail;
+  const m = { host: String(b.host || '').trim().toLowerCase(), port: +b.port, user: String(b.user || '').trim().slice(0, 200), pass: String(b.pass || '').slice(0, 500), from: mail.validEmail(b.from || b.user) };
+  if (!/^[a-z0-9.:-]{1,200}$/.test(m.host)) throw new HttpError(400, 'Enter the mail server, like smtp.example.com');
+  if (!Number.isInteger(m.port) || m.port < 1 || m.port > 65535) throw new HttpError(400, 'Enter the port, usually 465 or 587');
+  if (!m.pass && old && old.host === m.host && old.port === m.port && old.user === m.user) m.pass = old.pass;
+  const email = mail.validEmail(b.email);
+  await samePassword(req);
+  const t = mail.ticket({ kind: 'setup', userId: u.id, mail: m, valid: () => db.data.users.includes(u), done: (q, r, to) => {
+    confirmEmail(u, to);
+    db.config.mail = m;
+    persist('config');
+    logActivity('Email codes at sign-in were turned on');
+    r.json({ user: auth.publicUser(u) });
+  } });
+  res.json(await mail.sendCode(t, email, req.ipKey));
+});
+app.post('/api/settings/mail/off', owner, async (req, res) => {
+  await samePassword(req);
+  db.config.mail = null;
+  persist('config');
+  logActivity('Email codes at sign-in were turned off');
+  res.json({ ok: true });
 });
 app.patch('/api/settings', owner, (req, res) => {
   const b = req.body, c = db.config;

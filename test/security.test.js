@@ -23,6 +23,7 @@ async function boot(dir) {
 }
 /** Each call comes from its own address (as the HTTPS proxy would report it) unless one is given. */
 async function call(method, url, body, { cookie = '', from = `203.0.113.${ip++ % 250}`, headers } = {}) {
+  if (/\/api\/(setup|register|invite\/)/.test(url) && body?.username !== undefined && !('email' in body)) body = { email: 'someone@example.com', ...body };
   const r = await fetch(B + url, { method, headers: { 'X-Zentrix': '1', 'Content-Type': 'application/json', 'X-Forwarded-For': from, cookie, ...headers }, body: body && JSON.stringify(body) });
   return { s: r.status, d: await r.json().catch(() => null), c: (r.headers.get('set-cookie') || '').split(';')[0], h: r.headers };
 }
@@ -194,8 +195,8 @@ test('every route refuses strangers, and friends without rights', async () => {
   const routes = [...src.matchAll(/app\.(get|post|put|patch|delete)\('(\/api\/[^']*)'/g)].map(m => [m[1].toUpperCase(), m[2]]);
   assert.ok(routes.length > 50);
   const sid = (await owner('GET', '/api/servers')).d[0].id, f = await friend('nobodyhere');
-  const open = ['/api/state', '/api/setup', '/api/login', '/api/logout', '/api/register', '/api/invite/:token'];
-  const anyFriend = [...open, '/api/me/password', '/api/me/2fa/start', '/api/me/2fa/enable', '/api/me/2fa/disable', '/api/servers', '/api/activity', '/api/browse', '/api/browse/versions', '/api/meta/mc', '/api/meta/loader'];
+  const open = ['/api/state', '/api/setup', '/api/login', '/api/logout', '/api/register', '/api/invite/:token', '/api/code', '/api/code/send'];
+  const anyFriend = [...open, '/api/me/password', '/api/me/email', '/api/me/2fa/start', '/api/me/2fa/enable', '/api/me/2fa/disable', '/api/servers', '/api/activity', '/api/browse', '/api/browse/versions', '/api/meta/mc', '/api/meta/loader'];
   for (const [m, r] of routes) {
     const u = r.replace(':id', sid).replace(':sid', 'x').replace(':name', 'x').replace(':token', 'x');
     const body = m === 'GET' ? undefined : {};
