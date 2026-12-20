@@ -1,3 +1,4 @@
+import { isIPv4 } from 'node:net';
 import fs from 'node:fs';
 import os from 'node:os';
 import { DATA } from './store.js';
@@ -38,3 +39,15 @@ export function info() {
     uptime: os.uptime(), ips, java: installedJava(), version: VERSION, node: process.version, dataDir: DATA,
   };
 }
+
+/* ---------- public address ---------- */
+let pub = '';
+/** Ask a lookup service which address this network has on the internet. Home connections change it now and then. */
+async function findPublicIp() {
+  try {
+    const ip = (await (await fetch('https://api.ipify.org', { signal: AbortSignal.timeout(10000) })).text()).trim();
+    if (isIPv4(ip)) pub = ip;
+  } catch { /* offline; keep the last one */ }
+}
+export function watchPublicIp() { findPublicIp(); setInterval(findPublicIp, 15 * 60000).unref(); }
+export const publicIp = () => pub;

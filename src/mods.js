@@ -104,6 +104,7 @@ export async function install(s, platform, projectId, fileOrVersionId, seen = ne
     if (!v) throw new HttpError(404, `No version for Minecraft ${s.mc} with ${loader}`);
     const p = await mr.project(v.projectId);
     if (p.server_side === 'unsupported' && seen.size === 1) throw new HttpError(400, `${p.title} only runs on players' computers, not on servers`);
+    v.file.filename = path.basename(v.file.filename);
     await download(v.file.url, path.join(dir, v.file.filename), { sha1: v.file.hashes?.sha1 });
     s.mods[v.file.filename] = { platform, projectId: v.projectId, versionId: v.id, name: p.title, version: v.name, icon: p.icon_url || null };
     out.push(p.title);
@@ -115,6 +116,7 @@ export async function install(s, platform, projectId, fileOrVersionId, seen = ne
     const f = fileOrVersionId ? await cf.file(projectId, fileOrVersionId) : (await cf.files(projectId, { mc: s.mc, loader: sub === 'plugins' ? '' : loader }))[0];
     if (!f) throw new HttpError(404, `No file for Minecraft ${s.mc} with ${loader}`);
     if (!f.downloadUrl) throw new HttpError(400, `${m.name}'s author blocks downloads through other apps. Download it from ${cf.modPage(m, f.id)} and upload it in the Files tab under ${sub}/.`);
+    f.fileName = path.basename(f.fileName);
     await download(f.downloadUrl, path.join(dir, f.fileName), { sha1: f.sha1 });
     s.mods[f.fileName] = { platform, projectId: m.id, fileId: f.id, name: m.name, version: f.name, icon: m.logo?.thumbnailUrl || null };
     out.push(m.name);

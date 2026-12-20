@@ -11,7 +11,7 @@ export function clean(b) {
   const x = {
     id: b.id || newId(6), name: String(b.name || 'Schedule').slice(0, 48), enabled: b.enabled !== false,
     when: String(b.when), time: String(b.time || '05:00'), day: +b.day || 0, hours: Math.max(1, +b.hours || 6), minutes: Math.max(5, +b.minutes || 30),
-    action: String(b.action), command: String(b.command || '').slice(0, 500), warn: b.warn !== false, lastRun: b.lastRun || 0,
+    action: String(b.action), command: String(b.command || '').slice(0, 500), warn: b.warn !== false, lastRun: +b.lastRun || 0,
   };
   if (!WHEN.includes(x.when)) throw new HttpError(400, 'Unknown schedule timing');
   if (!ACTIONS.includes(x.action)) throw new HttpError(400, 'Unknown schedule action');

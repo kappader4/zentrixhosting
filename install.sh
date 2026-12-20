@@ -144,11 +144,14 @@ systemctl is-active -q "$SVC" || die "The panel did not start. See: journalctl -
 IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
 URL="http://${IP:-your-server-ip}:$PORT"; [ -n "$DOMAIN" ] && URL="https://$DOMAIN"
 echo
+CODE="$(cat "$DATA/setup-code" 2>/dev/null || true)"
 if [ "$UPDATING" -eq 1 ]; then
   say "ZentrixHosting is updated and running at ${OR}$URL${OFF}"
 else
   say "ZentrixHosting is installed and running at ${OR}$URL${OFF}"
-  echo -e "    Open it now and create your owner account. Until you do, anyone on your network could."
+fi
+if [ -n "$CODE" ]; then
+  echo -e "    Open it and create your owner account with this setup code: ${OR}$CODE${OFF}"
 fi
 echo -e "${DIM}    Logs:   journalctl -u $SVC -f"
 echo -e "    Data:   $DATA"

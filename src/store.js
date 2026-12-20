@@ -15,7 +15,11 @@ const file = n => path.join(DATA, n + '.json');
 
 function load(name, def) {
   try { return { ...def, ...JSON.parse(fs.readFileSync(file(name), 'utf8')) }; }
-  catch { return structuredClone(def); }
+  catch (e) {
+    if (e.code === 'ENOENT') return structuredClone(def);
+    // Never fall back to an empty panel: that would forget every user and offer first-time setup again.
+    throw new Error(`Cannot read ${file(name)}: ${e.message}. Repair or restore that file, then start the panel again.`);
+  }
 }
 
 function write(name, obj) {
@@ -33,9 +37,10 @@ export const db = {
     discordWebhook: '',
     notify: { crash: true, backup: false, join: false },
     lockAfterFailures: true,
+    registration: true,
     sessionDays: 30,
   }),
-  data: load('data', { users: [], servers: [], invites: [], sessions: {}, activity: [] }),
+  data: load('data', { users: [], requests: [], servers: [], invites: [], sessions: {}, activity: [] }),
 };
 
 const timers = {};

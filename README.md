@@ -8,12 +8,12 @@ A self-hosted web panel for running Minecraft servers with your friends, in the 
 - **Plain servers**: Vanilla, Paper, Fabric, Forge and NeoForge, any version.
 - **Mods and plugins**: search both sites, install with dependencies, turn mods on and off, check for updates and update in one click. Mods you uploaded yourself are recognised on Modrinth and CurseForge where possible.
 - **Java handled for you**: the right Eclipse Temurin version (8, 17, 21 or 25) downloads automatically.
-- **Live console** with commands, CPU and memory use, and who is online.
+- **Live console** with Tab completion (commands, arguments, online players, typo fixes), CPU and memory use, and who is online.
 - **File manager**: browse, edit, upload, download, rename and delete.
 - **Players**: whitelist, operators, kick, ban.
 - **Backups**: on demand or scheduled, with restore and download.
 - **Schedules**: daily restarts with a chat warning, backups every few hours, stop when nobody is online, or any command.
-- **Friends**: invite links and four roles (Owner, Admin, Moderator, Player) with access per server.
+- **Friends**: invite links, a register page where you approve each person, and four roles (Owner, Admin, Moderator, Player) with access per server.
 - **Discord notifications** for crashes, backups and players joining.
 - Two-factor sign-in, lockout after wrong passwords, and optional HTTPS with your own domain.
 
@@ -25,7 +25,7 @@ You need a machine running **Ubuntu 22.04 or 24.04** (Debian 12 also works) with
 curl -fsSL https://raw.githubusercontent.com/kappader4/zentrixhosting/main/install.sh | sudo bash
 ```
 
-When it finishes, open the address it prints (for example `http://192.168.1.40:8080`) and **create your owner account straight away**. Until you do, anyone on your network could create it.
+When it finishes, open the address it prints (for example `http://192.168.1.40:8080`) and create your owner account with the **setup code** the installer shows. To see the code again: `sudo cat /var/lib/zentrixhosting/setup-code`.
 
 The installer sets up Node.js, a `zentrix` system user, a systemd service, and opens ports 8080 and 25565–25600 if the `ufw` firewall is on.
 
@@ -57,7 +57,7 @@ sudo bash /opt/zentrixhosting/uninstall.sh --purge  # deletes everything
 1. **Add a CurseForge API key.** CurseForge requires one, and it is free: sign in at [console.curseforge.com](https://console.curseforge.com), create a key, and paste it in **Settings → Mod sources**. Modrinth needs no key.
 2. **New server → CurseForge modpack**, search "Divine Journey 2", pick the newest version, give it 8–10 GB of memory, accept the EULA, and install. Java 8 is installed for you.
 3. Watch the console. The first start of a big pack takes a few minutes.
-4. **Let friends in.** On your router, forward TCP port 25565 to this machine. Put your public IP or domain in **Settings → Address friends use** so the dashboard shows the right address. No router access? See the [playit.gg](https://playit.gg) and [Tailscale](https://tailscale.com) notes on the Node page.
+4. **Let friends in.** On your router, forward TCP port 25565 to this machine. The dashboard shows your public IP, which the panel looks up through api.ipify.org. To show a domain instead, enter it in **Settings → Address friends use**. No router access? See the [playit.gg](https://playit.gg) and [Tailscale](https://tailscale.com) notes on the Node page.
 5. **Invite friends to the panel** (optional) from **Friends & users**. Give them the Player role if they should only be able to start the server.
 
 ### If a CurseForge pack has mods that need a manual download
@@ -77,6 +77,9 @@ Some mod authors block downloads through other apps. The panel never works aroun
 
 ## Security notes
 
+- The register page only creates a request. Nobody gets in until the owner approves them, and you can turn the page off in **Settings → Security**.
+- Sign-in, registration and two-factor codes are rate limited. Passwords are stored as scrypt hashes and session tokens as SHA-256 hashes.
+- **Game servers and the panel share one Linux user.** A malicious mod, plugin or modpack could read or change the panel's files, including its accounts. Only install mods from sources you trust.
 - Servers run as the unprivileged `zentrix` user, and the panel code is read-only for it.
 - **Admins can run code on the machine**, because mods, plugins and JVM flags are code. Only give Admin to people you trust. Moderators and Players cannot.
 - Without `--domain`, the panel uses plain HTTP. That is fine on your home network. Do not forward port 8080 to the internet; use `--domain` for HTTPS, or Tailscale, if you want to reach the panel from outside.
@@ -86,6 +89,7 @@ Some mod authors block downloads through other apps. The panel never works aroun
 ```bash
 npm install
 npm run dev     # http://localhost:8080, data in ./data
+npm test        # attacks a throwaway panel on this machine
 ```
 
 Set `ZENTRIX_DATA`, `ZENTRIX_PORT` and `ZENTRIX_HOST` to change where it stores data and listens. On Windows the `java` on your PATH is used; on Linux, Temurin is downloaded per Minecraft version.

@@ -31,7 +31,12 @@ const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', 'loopback');
 app.use((req, res, next) => {
-  res.set({ 'X-Frame-Options': 'DENY', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin' });
+  res.set({
+    'X-Frame-Options': 'DENY', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin',
+    'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+  });
+  if (req.secure) res.set('Strict-Transport-Security', 'max-age=31536000');
+  if (req.path.startsWith('/api')) res.set('Cache-Control', 'no-store');
   next();
 });
 app.use(express.static(path.join(ROOT, 'public'), { index: false }));
@@ -40,7 +45,10 @@ app.use('/api', express.json({ limit: '1mb' }));
 /* ---------- auth middleware ---------- */
 const COOKIE = 'zx_session';
 app.use('/api', (req, res, next) => {
-  req.user = auth.userFromToken(auth.parseCookies(req.headers.cookie)[COOKIE]);
+  req.body ??= {};
+  req.ipKey = auth.ipKey(req.ip);
+  req.token = auth.parseCookies(req.headers.cookie)[COOKIE];
+  req.user = auth.userFromToken(req.token);
   if (req.user) req.user.lastSeen = Date.now();
   // Writes must carry our header. Other sites cannot add it without a CORS preflight we never allow.
   if (req.method !== 'GET' && req.get('X-Zentrix') !== '1') return next(new HttpError(403, 'Missing request header'));
@@ -62,83 +70,131 @@ const server = perm => (req, res, next) => {
 
 /* ---------- session ---------- */
 app.get('/api/state', (req, res) => {
-  const extra = req.user ? { address: db.config.publicAddress || system.info().ips[0] || 'your-server-ip', maxRam: Math.floor(os.totalmem() / 1024 ** 3), nextPort: srv.nextPort(), curseforge: cf.hasKey() } : {};
+  const extra = req.user ? { address: db.config.publicAddress || system.publicIp() || system.info().ips[0] || 'your-server-ip', maxRam: Math.floor(os.totalmem() / 1024 ** 3), nextPort: srv.nextPort(), curseforge: cf.hasKey(), requests: req.user.role === 'Owner' ? auth.openRequests().length : 0 } : { registration: !!db.config.registration };
   res.json({ needsSetup: !db.data.users.length, user: auth.publicUser(req.user), panelName: db.config.panelName, version: VERSION, ...extra });
 });
 
-app.post('/api/setup', (req, res) => {
-  if (db.data.users.length) throw new HttpError(409, 'The panel is already set up');
-  const u = auth.createUser({ username: req.body.username, password: req.body.password, role: 'Owner' });
-  const { token, maxAge } = auth.createSession(u, true);
+/** Sign u in on this browser. A fresh token every time, so a token planted beforehand is worthless. */
+function signIn(req, res, u, remember) {
+  auth.dropSession(req.token);
+  const { token, maxAge } = auth.createSession(u, remember);
   setCookie(req, res, token, maxAge);
-  logActivity(`${u.username} set up the panel`);
   res.json({ user: auth.publicUser(u) });
+}
+const signupLimit = req => auth.limit(`signup|${req.ipKey}`, 10, 60);
+const notSetUp = () => { if (db.data.users.length) throw new HttpError(409, 'The panel is already set up'); };
+
+app.post('/api/setup', async (req, res) => {
+  notSetUp();
+  signupLimit(req);
+  auth.checkSetupCode(req.body.code);
+  const who = await auth.prepare(req.body);
+  notSetUp(); // someone else may have finished while we were hashing
+  const u = auth.addUser({ ...who, role: 'Owner' });
+  auth.dropSetupCode();
+  logActivity(`${u.username} set up the panel`);
+  signIn(req, res, u, true);
 });
 
-app.post('/api/login', (req, res) => {
+app.post('/api/login', async (req, res) => {
   const { username = '', password = '', code, remember } = req.body;
-  const key = `${String(username).toLowerCase()}|${req.ip}`;
-  auth.checkLock(key);
-  const u = db.data.users.find(x => x.username.toLowerCase() === String(username).toLowerCase());
-  if (!u || !auth.checkPassword(password, u.pass)) { auth.noteFailure(key); throw new HttpError(401, 'Wrong username or password'); }
+  const name = String(username).toLowerCase().slice(0, 24);
+  const key = `login|${name}|${req.ipKey}`;
+  // Counted before checking, so many tries at once cannot slip past the limit.
+  auth.limit(`login|${req.ipKey}`, 30, 15);
+  if (db.config.lockAfterFailures) auth.limit(key, 5, 15, 'Too many wrong passwords. Try again in 15 minutes.');
+  const u = db.data.users.find(x => x.username.toLowerCase() === name);
+  const waiting = !u && auth.openRequests().find(x => x.username.toLowerCase() === name);
+  if (!await auth.checkPassword(password, (u || waiting)?.pass)) throw new HttpError(401, 'Wrong username or password');
+  auth.clearLimit(key);
+  if (waiting) throw new HttpError(403, 'Your account is waiting for the owner to approve it');
   if (u.totp) {
     if (!code) return res.json({ needCode: true });
-    if (!auth.checkTotp(u.totp, code)) { auth.noteFailure(key); throw new HttpError(401, 'That code is not right'); }
+    useTotp(u, code);
   }
-  auth.clearFailures(key);
-  const { token, maxAge } = auth.createSession(u, remember !== false);
-  setCookie(req, res, token, maxAge);
-  res.json({ user: auth.publicUser(u) });
+  if (auth.isOldHash(u.pass)) u.pass = await auth.hashPassword(password);
+  signIn(req, res, u, remember !== false);
 });
+/** Check a two-factor code. Limited per account, and each code works once. */
+function useTotp(u, code) {
+  auth.limit(`2fa|${u.id}`, 5, 15, 'Too many wrong codes. Try again in 15 minutes.');
+  const step = auth.checkTotp(u.totp, code, u.totpStep);
+  if (!step) throw new HttpError(401, 'That code is not right. Each code works once, so wait for the next one if you just used it.');
+  u.totpStep = step;
+  auth.clearLimit(`2fa|${u.id}`);
+  persist();
+}
 
 app.post('/api/logout', (req, res) => {
-  const t = auth.parseCookies(req.headers.cookie)[COOKIE];
-  if (t) { delete db.data.sessions[t]; persist(); }
+  auth.dropSession(req.token);
   res.clearCookie(COOKIE, { path: '/' });
   res.json({ ok: true });
+});
+
+app.post('/api/register', async (req, res) => {
+  if (!db.config.registration) throw new HttpError(403, 'Registration is turned off. Ask the owner for an invite link.');
+  if (!db.data.users.length) throw new HttpError(409, 'The panel is not set up yet');
+  signupLimit(req);
+  if (auth.requestsFull()) throw new HttpError(503, 'Too many people are waiting for approval. Ask the owner for an invite link.');
+  const who = await auth.prepare(req.body);
+  auth.addRequest({ ...who, note: String(req.body.note || '').replace(/\s+/g, ' ').trim().slice(0, 100) });
+  // Deliberately no session: an account exists only once the owner approves it.
+  res.json({ pending: true });
 });
 
 app.get('/api/invite/:token', (req, res) => {
   const inv = db.data.invites.find(i => i.token === req.params.token && i.expires > Date.now());
   res.json(inv ? { valid: true, role: inv.role, name: inv.name } : { valid: false });
 });
-app.post('/api/invite/:token', (req, res) => {
-  const inv = db.data.invites.find(i => i.token === req.params.token && i.expires > Date.now());
-  if (!inv) throw new HttpError(404, 'This invite link has expired or was already used');
-  const u = auth.createUser({ username: req.body.username, password: req.body.password, role: inv.role, servers: inv.servers.filter(id => db.data.servers.some(s => s.id === id)) });
+app.post('/api/invite/:token', async (req, res) => {
+  signupLimit(req);
+  const find = () => {
+    const inv = db.data.invites.find(i => i.token === req.params.token && i.expires > Date.now());
+    if (!inv) throw new HttpError(404, 'This invite link has expired or was already used');
+    return inv;
+  };
+  find();
+  const who = await auth.prepare(req.body);
+  const inv = find(); // it works once, also for two people using it at the same moment
+  const u = auth.addUser({ ...who, role: inv.role, servers: inv.servers.filter(id => db.data.servers.some(s => s.id === id)) });
   db.data.invites = db.data.invites.filter(i => i !== inv);
-  persist();
-  const { token, maxAge } = auth.createSession(u, true);
-  setCookie(req, res, token, maxAge);
   logActivity(`${u.username} joined the panel as ${u.role}`);
-  res.json({ user: auth.publicUser(u) });
+  signIn(req, res, u, true);
 });
 
 app.use('/api', signedIn);
 
 /* ---------- my account ---------- */
-app.post('/api/me/password', (req, res) => {
-  if (!auth.checkPassword(req.body.current, req.user.pass)) throw new HttpError(401, 'Your current password is wrong');
-  if (String(req.body.next || '').length < 8) throw new HttpError(400, 'Password must be at least 8 characters');
-  req.user.pass = auth.hashPassword(req.body.next);
-  persist();
+app.post('/api/me/password', async (req, res) => {
+  const key = `mypw|${req.user.id}`;
+  auth.limit(key, 5, 15);
+  if (!await auth.checkPassword(req.body.current, req.user.pass)) throw new HttpError(401, 'Your current password is wrong');
+  auth.clearLimit(key);
+  auth.validPassword(req.body.next, req.user.username);
+  req.user.pass = await auth.hashPassword(req.body.next);
+  auth.dropSessions(req.user.id, req.token);
   res.json({ ok: true });
 });
+const no2fa = req => { if (req.user.totp) throw new HttpError(409, 'Two-factor sign-in is already on. Turn it off first.'); };
 app.post('/api/me/2fa/start', (req, res) => {
+  no2fa(req);
   req.user.totpPending = auth.newTotpSecret();
   persist();
   const label = encodeURIComponent(`${db.config.panelName}:${req.user.username}`);
   res.json({ secret: req.user.totpPending, url: `otpauth://totp/${label}?secret=${req.user.totpPending}&issuer=${encodeURIComponent(db.config.panelName)}` });
 });
 app.post('/api/me/2fa/enable', (req, res) => {
-  if (!req.user.totpPending || !auth.checkTotp(req.user.totpPending, req.body.code)) throw new HttpError(400, 'That code is not right. Check the time on your phone.');
-  req.user.totp = req.user.totpPending;
+  no2fa(req);
+  const step = req.user.totpPending && auth.checkTotp(req.user.totpPending, req.body.code);
+  if (!step) throw new HttpError(400, 'That code is not right. Check the time on your phone.');
+  Object.assign(req.user, { totp: req.user.totpPending, totpStep: step });
   delete req.user.totpPending;
-  persist();
+  auth.dropSessions(req.user.id, req.token);
   res.json({ ok: true });
 });
 app.post('/api/me/2fa/disable', (req, res) => {
-  if (!req.user.totp || !auth.checkTotp(req.user.totp, req.body.code)) throw new HttpError(400, 'That code is not right');
+  if (!req.user.totp) throw new HttpError(400, 'Two-factor sign-in is already off');
+  useTotp(req.user, req.body.code);
   req.user.totp = null;
   persist();
   res.json({ ok: true });
@@ -268,7 +324,8 @@ app.get('/api/servers/:id/files/read', server('files'), async (req, res) => {
 app.get('/api/servers/:id/files/download', server('files'), (req, res) => {
   const f = safeJoin(root(req.server), req.query.path);
   if (!fs.existsSync(f) || fs.statSync(f).isDirectory()) throw new HttpError(404, 'File not found');
-  res.download(f);
+  // Never as a script or page, so an uploaded file cannot run inside the panel.
+  res.download(f, { headers: { 'Content-Type': 'application/octet-stream' } });
 });
 app.put('/api/servers/:id/files/write', server('files'), async (req, res) => {
   const f = safeJoin(root(req.server), req.query.path);
@@ -293,6 +350,7 @@ app.post('/api/servers/:id/files/rename', server('files'), async (req, res) => {
 });
 
 /* ---------- mods ---------- */
+const jar = f => { if (typeof f !== 'string' || !/^[^\\/]+\.jar(\.disabled)?$/.test(f)) throw new HttpError(400, 'That is not a mod file'); return f; };
 app.get('/api/servers/:id/mods', server('mods'), async (req, res) => res.json({ folder: mods.addonDir(req.server), mods: await mods.list(req.server), blocked: req.server.blocked || [] }));
 app.post('/api/servers/:id/mods/install', server('mods'), async (req, res) => {
   const { platform, projectId, fileId } = req.body;
@@ -301,10 +359,10 @@ app.post('/api/servers/:id/mods/install', server('mods'), async (req, res) => {
   logActivity(`${names[0]} installed on ${req.server.name}`, req.server.id);
   res.json({ installed: names });
 });
-app.post('/api/servers/:id/mods/toggle', server('mods'), async (req, res) => res.json({ file: await mods.toggle(req.server, req.body.file) }));
-app.post('/api/servers/:id/mods/delete', server('mods'), async (req, res) => { await mods.remove(req.server, req.body.file); res.json({ ok: true }); });
+app.post('/api/servers/:id/mods/toggle', server('mods'), async (req, res) => res.json({ file: await mods.toggle(req.server, jar(req.body.file)) }));
+app.post('/api/servers/:id/mods/delete', server('mods'), async (req, res) => { await mods.remove(req.server, jar(req.body.file)); res.json({ ok: true }); });
 app.post('/api/servers/:id/mods/check', server('mods'), async (req, res) => res.json(await mods.checkUpdates(req.server)));
-app.post('/api/servers/:id/mods/update', server('mods'), async (req, res) => res.json({ installed: await mods.update(req.server, req.body.file, req.body.platform, req.body.id) }));
+app.post('/api/servers/:id/mods/update', server('mods'), async (req, res) => res.json({ installed: await mods.update(req.server, jar(req.body.file), req.body.platform, req.body.id) }));
 
 /* ---------- players ---------- */
 const readList = (s, f) => { try { return JSON.parse(fs.readFileSync(path.join(root(s), f), 'utf8')).map(x => x.name).filter(Boolean); } catch { return []; } };
@@ -366,6 +424,7 @@ app.post('/api/servers/:id/schedules/:sid/run', server('schedules'), (req, res) 
 });
 
 /* ---------- browsing Modrinth and CurseForge ---------- */
+app.use(['/api/browse', '/api/meta'], (req, res, next) => { auth.limit(`browse|${req.user.id}|${Math.floor(Date.now() / 60000)}`, 120, 1); next(); });
 app.get('/api/browse', async (req, res) => {
   const { platform = 'modrinth', kind = 'mod', q = '', mc = '', loader = '', offset = 0 } = req.query;
   const api = platform === 'curseforge' ? cf : mr;
@@ -380,13 +439,23 @@ app.get('/api/meta/mc', async (req, res) => res.json(await loaders.mcVersions(St
 app.get('/api/meta/loader', async (req, res) => res.json(await loaders.loaderVersions(String(req.query.type), String(req.query.mc))));
 
 /* ---------- users ---------- */
-app.get('/api/users', owner, (req, res) => res.json({ users: db.data.users.map(auth.publicUser), invites: db.data.invites.filter(i => i.expires > Date.now()).map(i => ({ token: i.token, role: i.role, name: i.name, expires: i.expires })) }));
+app.get('/api/users', owner, (req, res) => res.json({ users: db.data.users.map(auth.publicUser), requests: auth.openRequests().map(({ id, username, note, createdAt }) => ({ id, username, note, createdAt })), invites: db.data.invites.filter(i => i.expires > Date.now()).map(i => ({ token: i.token, role: i.role, name: i.name, expires: i.expires })) }));
+const friendRole = role => { if (!Object.hasOwn(auth.ROLES, String(role)) || role === 'Owner') throw new HttpError(400, 'Unknown role'); return role; };
+const realServers = list => (Array.isArray(list) ? list : []).filter(id => db.data.servers.some(s => s.id === id));
+app.post('/api/requests/:id/approve', owner, (req, res) => {
+  const role = friendRole(req.body.role);
+  const { username, pass } = auth.takeRequest(req.params.id);
+  const u = auth.addUser({ username, pass, role, servers: realServers(req.body.servers) });
+  logActivity(`${u.username} was approved as ${u.role}`);
+  res.json(auth.publicUser(u));
+});
+app.delete('/api/requests/:id', owner, (req, res) => { auth.takeRequest(req.params.id); res.json({ ok: true }); });
 app.patch('/api/users/:id', owner, (req, res) => {
   const u = db.data.users.find(x => x.id === req.params.id);
   if (!u) throw new HttpError(404, 'No such user');
   if (u.role === 'Owner') throw new HttpError(400, 'The owner cannot be changed');
-  if (req.body.role) { if (!auth.ROLES[req.body.role] || req.body.role === 'Owner') throw new HttpError(400, 'Unknown role'); u.role = req.body.role; }
-  if (Array.isArray(req.body.servers)) u.servers = req.body.servers.filter(id => db.data.servers.some(s => s.id === id));
+  if (req.body.role) u.role = friendRole(req.body.role);
+  if (Array.isArray(req.body.servers)) u.servers = realServers(req.body.servers);
   persist();
   res.json(auth.publicUser(u));
 });
@@ -399,9 +468,8 @@ app.delete('/api/users/:id', owner, (req, res) => {
   res.json({ ok: true });
 });
 app.post('/api/invites', owner, (req, res) => {
-  const role = req.body.role;
-  if (!auth.ROLES[role] || role === 'Owner') throw new HttpError(400, 'Unknown role');
-  const inv = { token: newToken().slice(0, 24), role, name: String(req.body.name || '').slice(0, 24), servers: (req.body.servers || []).filter(id => db.data.servers.some(s => s.id === id)), expires: Date.now() + 864e5 };
+  const role = friendRole(req.body.role);
+  const inv = { token: newToken(), role, name: String(req.body.name || '').slice(0, 24), servers: realServers(req.body.servers), expires: Date.now() + 864e5 };
   db.data.invites.push(inv);
   persist();
   res.json({ token: inv.token });
@@ -429,6 +497,7 @@ app.patch('/api/settings', owner, (req, res) => {
   if (b.discordWebhook !== undefined) { if (!validWebhook(b.discordWebhook.trim())) throw new HttpError(400, 'That is not a Discord webhook link'); c.discordWebhook = b.discordWebhook.trim(); }
   if (b.notify) c.notify = { crash: !!b.notify.crash, backup: !!b.notify.backup, join: !!b.notify.join };
   if (b.lockAfterFailures !== undefined) c.lockAfterFailures = !!b.lockAfterFailures;
+  if (b.registration !== undefined) c.registration = !!b.registration;
   if (b.sessionDays !== undefined) c.sessionDays = Math.min(90, Math.max(1, +b.sessionDays || 30));
   persist('config');
   res.json({ ok: true });
@@ -439,7 +508,7 @@ app.post('/api/settings/test-curseforge', owner, async (req, res) => {
 });
 app.get('/api/activity', (req, res) => {
   const ids = new Set(visible(req.user).map(s => s.id));
-  res.json(db.data.activity.filter(a => !a.serverId || ids.has(a.serverId) || req.user.role === 'Owner').slice(0, 30));
+  res.json(db.data.activity.filter(a => req.user.role === 'Owner' || ids.has(a.serverId)).slice(0, 30));
 });
 
 /* ---------- errors and page ---------- */
@@ -448,44 +517,72 @@ app.get(/^\/(?!api\/).*/, (req, res) => res.sendFile(path.join(ROOT, 'public', '
 app.use((err, req, res, next) => { // eslint-disable-line no-unused-vars
   const status = err.status || err.statusCode || 500;
   if (status >= 500 && !(err instanceof HttpError)) console.error(err);
-  res.status(status >= 400 ? status : 500).json({ error: err.message || 'Something went wrong' });
+  // Strangers get no internal details.
+  const hide = !req.user && !(err instanceof HttpError);
+  res.status(status >= 400 ? status : 500).json({ error: (!hide && err.message) || 'Something went wrong' });
 });
 
 /* ---------- live updates over WebSocket ---------- */
 const httpServer = http.createServer(app);
-const wss = new WebSocketServer({ noServer: true });
+const wss = new WebSocketServer({ noServer: true, maxPayload: 4096 });
 httpServer.on('upgrade', (req, sock, head) => {
-  const user = auth.userFromToken(auth.parseCookies(req.headers.cookie)[COOKIE]);
-  if (!req.url.startsWith('/ws') || !user) { sock.write('HTTP/1.1 401 Unauthorized\r\n\r\n'); return sock.destroy(); }
-  wss.handleUpgrade(req, sock, head, ws => { ws.user = user; wss.emit('connection', ws); });
+  sock.on('error', () => {}); // a dropped connection must not take the panel down
+  const no = status => { sock.end(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`); };
+  const token = auth.parseCookies(req.headers.cookie)[COOKIE];
+  const user = auth.userFromToken(token);
+  if (req.url !== '/ws' || !user) return no('401 Unauthorized');
+  // Browsers always name the page that connects. Only our own may.
+  const origin = req.headers.origin;
+  if (origin && (!URL.canParse(origin) || new URL(origin).host !== req.headers.host)) return no('403 Forbidden');
+  if ([...wss.clients].filter(c => c.userId === user.id).length >= 20) return no('429 Too Many Requests');
+  wss.handleUpgrade(req, sock, head, ws => { ws.userId = user.id; ws.token = token; wss.emit('connection', ws); });
 });
+/** Who this connection belongs to now. Closes it once that session has ended. */
+function wsUser(ws) {
+  const u = auth.userFromToken(ws.token);
+  if (!u) ws.close(4401, 'Signed out');
+  return u;
+}
 wss.on('connection', ws => {
+  ws.on('error', () => ws.terminate());
   ws.on('message', raw => {
     let m; try { m = JSON.parse(raw); } catch { return; }
-    if (m.sub !== undefined) {
-      ws.sub = null;
-      if (m.sub && auth.can(ws.user, 'console', m.sub) && db.data.servers.some(s => s.id === m.sub)) {
-        ws.sub = m.sub;
-        ws.send(JSON.stringify({ t: 'backlog', id: m.sub, lines: srv.rt(m.sub).log.slice(-600) }));
-      }
+    if (m?.sub === undefined) return;
+    ws.sub = null;
+    const user = wsUser(ws);
+    if (user && typeof m.sub === 'string' && auth.can(user, 'console', m.sub) && db.data.servers.some(s => s.id === m.sub)) {
+      ws.sub = m.sub;
+      ws.send(JSON.stringify({ t: 'backlog', id: m.sub, lines: srv.rt(m.sub).log.slice(-600) }));
     }
   });
 });
-const send = (filter, msg) => { const s = JSON.stringify(msg); for (const ws of wss.clients) if (ws.readyState === 1 && filter(ws)) ws.send(s); };
-srv.bus.on('log', e => send(ws => ws.sub === e.id, { t: 'log', ...e }));
-srv.bus.on('status', e => send(ws => auth.can(ws.user, 'view', e.id), { t: 'status', ...e }));
-srv.bus.on('install', e => send(ws => auth.can(ws.user, 'view', e.id), { t: 'install', ...e }));
-srv.bus.on('players', e => send(ws => auth.can(ws.user, 'view', e.id), { t: 'players', id: e.id, players: [...srv.rt(e.id).players] }));
+/** Send to everyone `allowed` says yes for. Rights are looked up each time, so changes apply at once. */
+function send(allowed, msg) {
+  const s = typeof msg === 'function' ? null : JSON.stringify(msg);
+  for (const ws of wss.clients) {
+    if (ws.readyState !== 1) continue;
+    if (ws.bufferedAmount > 8e6) { ws.terminate(); continue; } // not reading; do not fill memory
+    const u = wsUser(ws);
+    if (u && allowed(u, ws)) ws.send(s ?? JSON.stringify(msg(u)));
+  }
+}
+const sees = id => u => auth.can(u, 'view', id);
+srv.bus.on('log', e => send((u, ws) => ws.sub === e.id && auth.can(u, 'console', e.id), { t: 'log', ...e }));
+srv.bus.on('status', e => send(sees(e.id), { t: 'status', ...e }));
+srv.bus.on('install', e => send(sees(e.id), { t: 'install', ...e }));
+srv.bus.on('players', e => send(sees(e.id), { t: 'players', id: e.id, players: [...srv.rt(e.id).players] }));
 srv.bus.on('stats', list => {
   if (!wss.clients.size) return;
   const node = system.info();
-  for (const ws of wss.clients) if (ws.readyState === 1) ws.send(JSON.stringify({ t: 'stats', servers: list.filter(x => auth.can(ws.user, 'view', x.id)), node: ['Owner', 'Admin'].includes(ws.user.role) ? node : null }));
+  send(() => true, u => ({ t: 'stats', servers: list.filter(x => auth.can(u, 'view', x.id)), node: ['Owner', 'Admin'].includes(u.role) ? node : null }));
 });
 
 /* ---------- start and stop ---------- */
 for (const s of db.data.servers) if (!s.launch && !s.installError) s.installError = 'The install was interrupted. Use Reinstall in the Config tab.';
 httpServer.listen(PORT, HOST, () => {
+  system.watchPublicIp();
   console.log(`ZentrixHosting ${VERSION} is running on http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`);
+  if (!db.data.users.length) console.log(`Setup code for creating the owner account: ${auth.setupCode()}`);
   setTimeout(() => { for (const s of db.data.servers) if (s.startOnBoot && s.launch) srv.start(s).catch(e => srv.panelLog(s.id, 'Could not start: ' + e.message)); }, 3000);
 });
 

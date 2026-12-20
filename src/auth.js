@@ -1,5 +1,9 @@
 import crypto from 'node:crypto';
-import { db, persist, newToken } from './store.js';
+import fs from 'node:fs';
+import net from 'node:net';
+import path from 'node:path';
+import { promisify } from 'node:util';
+import { DATA, db, persist, newToken } from './store.js';
 import { HttpError, id } from './util.js';
 
 export const ROLES = {
@@ -10,21 +14,38 @@ export const ROLES = {
 };
 
 /* ---------- passwords ---------- */
-export function hashPassword(pw) {
+const scrypt = promisify(crypto.scrypt);
+const COST = { N: 32768, p: 3 };
+let hashing = 0;
+/** Hash off the main thread, and refuse to queue without limit so a flood cannot stall the game servers. */
+async function derive(pw, salt, N, p) {
+  if (hashing >= 16) throw new HttpError(503, 'The panel is busy. Try again in a moment.');
+  hashing++;
+  try { return await scrypt(String(pw), salt, 64, { N, r: 8, p, maxmem: 128 * 1024 * 1024 }); } finally { hashing--; }
+}
+export async function hashPassword(pw) {
   const salt = crypto.randomBytes(16);
-  const hash = crypto.scryptSync(pw, salt, 64);
-  return `scrypt$${salt.toString('hex')}$${hash.toString('hex')}`;
+  return `scrypt$${COST.N}$${COST.p}$${salt.toString('hex')}$${(await derive(pw, salt, COST.N, COST.p)).toString('hex')}`;
 }
-export function checkPassword(pw, stored) {
-  const [, salt, hash] = String(stored).split('$');
-  if (!salt || !hash) return false;
-  const h = crypto.scryptSync(String(pw), Buffer.from(salt, 'hex'), 64);
-  return crypto.timingSafeEqual(h, Buffer.from(hash, 'hex'));
+const NOBODY = `scrypt$${COST.N}$${COST.p}$${'00'.repeat(16)}$${'00'.repeat(64)}`;
+export const isOldHash = stored => stored.split('$').length === 3;
+/** With no stored hash this still does the full work, so timing does not reveal which usernames exist. */
+export async function checkPassword(pw, stored = NOBODY) {
+  const parts = stored.split('$');
+  const [N, p, salt, hash] = isOldHash(stored) ? [16384, 1, parts[1], parts[2]] : [+parts[1], +parts[2], parts[3], parts[4]];
+  const h = await derive(String(pw).slice(0, 200), Buffer.from(salt, 'hex'), N, p);
+  return crypto.timingSafeEqual(h, Buffer.from(hash, 'hex')) && stored !== NOBODY;
 }
-export function validCredentials(username, password) {
-  if (!/^[A-Za-z0-9_.-]{3,24}$/.test(username || '')) throw new HttpError(400, 'Username must be 3 to 24 letters, numbers, dots, dashes or underscores');
-  if (String(password || '').length < 8) throw new HttpError(400, 'Password must be at least 8 characters');
-  if (db.data.users.some(u => u.username.toLowerCase() === username.toLowerCase())) throw new HttpError(409, 'That username is taken');
+export function validPassword(password, username) {
+  if (typeof password !== 'string' || password.length < 10) throw new HttpError(400, 'Password must be at least 10 characters');
+  if (password.length > 200) throw new HttpError(400, 'Password must be at most 200 characters');
+  if (new Set(password).size < 5 || password.toLowerCase().includes(String(username).toLowerCase())) throw new HttpError(400, 'That password is too easy to guess. Do not use your username or repeat the same few characters.');
+}
+export function validUsername(username) {
+  if (typeof username !== 'string' || !/^[A-Za-z0-9_.-]{3,24}$/.test(username)) throw new HttpError(400, 'Username must be 3 to 24 letters, numbers, dots, dashes or underscores');
+}
+export function nameFree(username) {
+  if ([...db.data.users, ...db.data.requests].some(u => u.username.toLowerCase() === username.toLowerCase())) throw new HttpError(409, 'That username is taken');
 }
 
 /* ---------- TOTP (authenticator app codes) ---------- */
@@ -50,45 +71,67 @@ function totp(secret, step) {
   const o = h[h.length - 1] & 15;
   return String((h.readUInt32BE(o) & 0x7fffffff) % 1e6).padStart(6, '0');
 }
-export function checkTotp(secret, code) {
-  const step = Math.floor(Date.now() / 30000);
-  return [-1, 0, 1].some(d => totp(secret, step + d) === String(code || '').replace(/\s/g, ''));
+/** Returns the time step the code belongs to, or 0. Codes at or before step `after` were already used. */
+export function checkTotp(secret, code, after = 0) {
+  const now = Math.floor(Date.now() / 30000);
+  return [now - 1, now, now + 1].find(s => s > after && totp(secret, s) === String(code || '').replace(/\s/g, '')) || 0;
 }
 
-/* ---------- sign-in lockout ---------- */
-const failures = new Map();
-export function checkLock(key) {
-  const f = failures.get(key);
-  if (db.config.lockAfterFailures && f && f.until > Date.now()) throw new HttpError(429, 'Too many wrong passwords. Try again in 15 minutes.');
+/* ---------- limits on guessing and flooding ---------- */
+const MIN = 60000;
+const buckets = new Map();
+/** Address to count by. One IPv6 user controls a whole /64, so count that as one. */
+export function ipKey(ip = '') {
+  ip = ip.replace(/^::ffff:(?=\d+\.)/, '').replace(/%.*$/, '');
+  if (!net.isIPv6(ip)) return ip;
+  const [a, b = ''] = ip.split('::');
+  const left = a.split(':').filter(Boolean), right = b.split(':').filter(Boolean);
+  const full = ip.includes('::') ? [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right] : left;
+  return full.slice(0, 4).map(x => parseInt(x, 16).toString(16)).join(':');
 }
-export function noteFailure(key) {
-  const f = failures.get(key) || { n: 0, until: 0 };
-  f.n++;
-  if (f.n >= 5) { f.until = Date.now() + 15 * 60000; f.n = 0; }
-  failures.set(key, f);
+/** Count one try under key. Throws once there were more than max tries with no pause of `minutes`. */
+export function limit(key, max, minutes, message) {
+  const now = Date.now();
+  if (buckets.size > 20000) for (const [k, b] of buckets) if (b.until < now || buckets.size > 20000) buckets.delete(k);
+  const b = buckets.get(key);
+  if (b && b.until > now) {
+    if (b.n >= max) throw new HttpError(429, message || `Too many tries. Wait ${Math.ceil((b.until - now) / MIN)} minutes and try again.`);
+    b.n++; b.until = now + minutes * MIN;
+  } else buckets.set(key, { n: 1, until: now + minutes * MIN });
 }
-export const clearFailures = key => failures.delete(key);
+export const clearLimit = key => buckets.delete(key);
 
 /* ---------- sessions ---------- */
+// Only a hash of each session token is stored, so a leaked data.json or backup of it cannot be used to sign in.
+const tokenKey = t => crypto.createHash('sha256').update(String(t)).digest('hex');
 export function createSession(user, remember) {
+  for (const [k, s] of Object.entries(db.data.sessions)) if (s.expires < Date.now()) delete db.data.sessions[k];
   const token = newToken();
   const days = remember ? db.config.sessionDays || 30 : 1;
-  db.data.sessions[token] = { userId: user.id, expires: Date.now() + days * 864e5 };
+  db.data.sessions[tokenKey(token)] = { userId: user.id, expires: Date.now() + days * 864e5 };
   persist();
   return { token, maxAge: days * 864e5 };
 }
 export function userFromToken(token) {
-  const s = token && db.data.sessions[token];
-  if (!s) return null;
-  if (s.expires < Date.now()) { delete db.data.sessions[token]; persist(); return null; }
+  const s = token && db.data.sessions[tokenKey(token)];
+  if (!s || s.expires < Date.now()) return null;
   return db.data.users.find(u => u.id === s.userId) || null;
 }
-export function dropSessions(userId) {
-  for (const [t, s] of Object.entries(db.data.sessions)) if (s.userId === userId) delete db.data.sessions[t];
+export function dropSession(token) { if (token) { delete db.data.sessions[tokenKey(token)]; persist(); } }
+/** Sign a user out everywhere, except the session holding `keep`. */
+export function dropSessions(userId, keep) {
+  const k = keep && tokenKey(keep);
+  for (const [t, s] of Object.entries(db.data.sessions)) if (s.userId === userId && t !== k) delete db.data.sessions[t];
   persist();
 }
 export function parseCookies(header = '') {
-  return Object.fromEntries(header.split(';').map(p => p.trim().split('=')).filter(p => p[0]).map(([k, ...v]) => [k, decodeURIComponent(v.join('='))]));
+  const out = {};
+  for (const part of header.split(';')) {
+    const i = part.indexOf('=');
+    if (i < 1) continue;
+    try { out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim()); } catch { /* not a cookie of ours */ }
+  }
+  return out;
 }
 
 /* ---------- permissions ---------- */
@@ -104,10 +147,53 @@ export function need(user, perm, serverId) {
 }
 export const publicUser = u => u && ({ id: u.id, username: u.username, role: u.role, servers: u.servers, totp: !!u.totp, lastSeen: u.lastSeen, createdAt: u.createdAt });
 
-export function createUser({ username, password, role, servers = [] }) {
-  validCredentials(username, password);
-  const u = { id: id(10), username, pass: hashPassword(password), role, servers, createdAt: Date.now(), lastSeen: null, totp: null };
+/** Check a new name and password and hash the password. Hashing takes time, so addUser checks the name again. */
+export async function prepare({ username, password }) {
+  validUsername(username);
+  validPassword(password, username);
+  nameFree(username);
+  return { username, pass: await hashPassword(password) };
+}
+export function addUser({ username, pass, role, servers = [] }) {
+  nameFree(username);
+  const u = { id: id(10), username, pass, role, servers, createdAt: Date.now(), lastSeen: null, totp: null };
   db.data.users.push(u);
   persist();
   return u;
 }
+
+/* ---------- registration: people ask, the owner decides ---------- */
+const WEEK = 7 * 864e5, MAX_REQUESTS = 50;
+export function openRequests() {
+  const fresh = db.data.requests.filter(r => r.createdAt > Date.now() - WEEK);
+  if (fresh.length !== db.data.requests.length) { db.data.requests = fresh; persist(); }
+  return fresh;
+}
+export const requestsFull = () => openRequests().length >= MAX_REQUESTS;
+export function addRequest({ username, pass, note }) {
+  if (requestsFull()) throw new HttpError(503, 'Too many people are waiting for approval. Ask the owner for an invite link.');
+  nameFree(username);
+  db.data.requests.push({ id: id(10), username, pass, note, createdAt: Date.now() });
+  persist();
+}
+export function takeRequest(rid) {
+  const r = openRequests().find(x => x.id === rid);
+  if (!r) throw new HttpError(404, 'That request is gone');
+  db.data.requests = db.data.requests.filter(x => x !== r);
+  persist();
+  return r;
+}
+
+/* ---------- setup code: proves that whoever creates the owner account controls this machine ---------- */
+const codeFile = path.join(DATA, 'setup-code');
+export function setupCode() {
+  try { return fs.readFileSync(codeFile, 'utf8').trim(); } catch { /* first start */ }
+  const code = id(12).toUpperCase().match(/.{4}/g).join('-');
+  fs.writeFileSync(codeFile, code + '\n', { mode: 0o600 });
+  return code;
+}
+export function checkSetupCode(given) {
+  const norm = s => crypto.createHash('sha256').update(String(s || '').replace(/[^0-9a-f]/gi, '').toUpperCase()).digest();
+  if (!crypto.timingSafeEqual(norm(given), norm(setupCode()))) throw new HttpError(403, 'That setup code is not right. The installer shows it.');
+}
+export const dropSetupCode = () => fs.rmSync(codeFile, { force: true });

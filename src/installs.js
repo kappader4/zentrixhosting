@@ -95,7 +95,7 @@ async function curseforgePack(s, dir, log) {
       const m = modById[x.modId];
       if (!x.downloadUrl) blocked.push({ name: m?.name || x.fileName, fileName: x.fileName, url: cf.modPage(m, x.id) });
       else {
-        await download(x.downloadUrl, path.join(dir, 'mods', x.fileName), { sha1: x.sha1 });
+        await download(x.downloadUrl, path.join(dir, 'mods', path.basename(x.fileName)), { sha1: x.sha1 });
         modsMeta[x.fileName] = { platform: 'curseforge', projectId: x.modId, fileId: x.id, name: m?.name, version: x.name, icon: m?.logo?.thumbnailUrl || null };
       }
       progress(s, 10 + 55 * (++done / items.length), `Downloading mods (${done}/${items.length})`);

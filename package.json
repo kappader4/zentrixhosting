@@ -1,19 +1,20 @@
 {
   "name": "zentrixhosting",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Self-hosted Minecraft server panel with Modrinth and CurseForge modpack support",
   "type": "module",
   "main": "src/index.js",
   "scripts": {
     "start": "node src/index.js",
-    "dev": "node --watch src/index.js"
+    "dev": "node --watch src/index.js",
+    "test": "node --test test/*.test.js"
   },
   "engines": {
     "node": ">=20"
   },
   "license": "MIT",
   "dependencies": {
-    "adm-zip": "^0.5.16",
+    "adm-zip": "^0.6.1",
     "express": "^5.1.0",
     "ws": "^8.18.3"
   }

@@ -37,7 +37,7 @@ async function api(method, url, body, raw) {
   const r = await fetch(url, opt);
   let d = null;
   try { d = await r.json(); } catch { /* empty */ }
-  if (r.status === 401 && S.me && !/login|password|2fa/.test(url)) { location.reload(); }
+  if (r.status === 401 && S.me && !/login|password|2fa|curseforge/.test(url)) { location.reload(); }
   if (!r.ok) throw new Error(d?.error || `Request failed (${r.status})`);
   return d;
 }
@@ -76,7 +76,7 @@ let ws, wsTimer;
 function connect() {
   ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
   ws.onopen = () => { if (S.sub) ws.send(JSON.stringify({ sub: S.sub })); };
-  ws.onclose = () => { clearTimeout(wsTimer); wsTimer = setTimeout(connect, 3000); };
+  ws.onclose = e => { if (e.code === 4401) return location.reload(); clearTimeout(wsTimer); wsTimer = setTimeout(connect, 3000); };
   ws.onmessage = e => {
     const m = JSON.parse(e.data);
     if (m.t === 'stats') {
@@ -122,6 +122,43 @@ function subscribe(id) {
   if (ws?.readyState === 1) ws.send(JSON.stringify({ sub: id }));
 }
 const logLine = l => `<div class="${/\[ZentrixHosting\]/.test(l) ? 'z' : /^> /.test(l) ? 'u' : /ERROR|Exception|FATAL/.test(l) ? 'e' : /WARN/.test(l) ? 'w' : /\]: <[^>]+> /.test(l) ? 'c' : ''}">${esc(l)}</div>`;
+/* Tab completion in the console: Tab and Shift+Tab step through the list, Escape closes it. */
+let tc = null; // { head, items, hint, i }
+function tcDraw() {
+  const box = $('#tc'), inp = $('#cmd');
+  if (!box || !inp) return;
+  box.hidden = !tc;
+  inp.setAttribute('aria-expanded', String(!!tc));
+  inp.removeAttribute('aria-activedescendant');
+  if (!tc) return;
+  box.innerHTML = tc.items.length ? `<div role="listbox" aria-label="Suggestions">${tc.items.map((x, i) => `<div role="option" id="tc${i}" aria-selected="${i === tc.i}" data-act="tcpick" data-v="${i}"><b>${esc(x.text)}</b><span>${esc(x.hint)}</span></div>`).join('')}</div>` : `<p>${tc.hint ? 'Next: ' + esc(tc.hint) : 'No matching command. Run help once to teach the panel your modpack’s commands.'}</p>`;
+  if (tc.i >= 0) { inp.setAttribute('aria-activedescendant', 'tc' + tc.i); $('#tc' + tc.i)?.scrollIntoView({ block: 'nearest' }); }
+}
+function tcFind() {
+  const v = $('#cmd').value, s = byId(S.srv);
+  const key = 'zx-cmds-' + s.id;
+  let known = {};
+  try { known = JSON.parse(localStorage.getItem(key)) || {}; } catch { /* nothing saved */ }
+  const learned = { ...known, ...learnCommands(S.logs[s.id] || []) };
+  try { localStorage.setItem(key, JSON.stringify(learned)); } catch { /* storage off */ }
+  const r = completeCommand(v, { mc: s.mc, loader: s.loader?.type, players: s.players, learned });
+  tc = { head: v.slice(0, r.start), items: r.items, hint: r.hint, i: -1 };
+}
+function tcPick(i) { tc.i = i; $('#cmd').value = tc.head + tc.items[i].text; }
+function tcKey(e) {
+  if (e.key === 'Escape' && tc) { tc = null; tcDraw(); e.stopPropagation(); return; }
+  if (tc?.items.length && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) e.preventDefault();
+  else if (e.key !== 'Tab' || e.ctrlKey || e.altKey || (!e.target.value && !tc && e.shiftKey)) return;
+  e.preventDefault();
+  if (!tc) {
+    tcFind();
+    if (tc.items.length === 1) { e.target.value = tc.head + tc.items[0].text + ' '; tcFind(); if (!tc.items.length && !tc.hint) tc = null; }
+  } else if (tc.items.length) {
+    const n = tc.items.length, back = e.shiftKey || e.key === 'ArrowUp';
+    tcPick(n === 1 ? 0 : back ? (tc.i <= 0 ? n - 1 : tc.i - 1) : (tc.i + 1) % n);
+  }
+  tcDraw();
+}
 function fillLog() { const lg = $('#log'); if (!lg) return; lg.innerHTML = (S.logs[S.sub] || []).map(logLine).join(''); lg.scrollTop = lg.scrollHeight; }
 
 /* live numbers update in place every 2 s */
@@ -150,7 +187,7 @@ function live() {
 
 /* ================= shell ================= */
 function side(page) {
-  const nav = [['dashboard', 'Dashboard', 'home'], ['servers', 'Servers', 'server'], can('create') && ['create', 'New server', 'plus'], ['browse', 'Mods & modpacks', 'box'], S.me.role === 'Owner' && ['users', 'Friends & users', 'users'], ['Owner', 'Admin'].includes(S.me.role) && ['node', 'Node', 'cpu'], S.me.role === 'Owner' && ['settings', 'Settings', 'cog']].filter(Boolean);
+  const nav = [['dashboard', 'Dashboard', 'home'], ['servers', 'Servers', 'server'], can('create') && ['create', 'New server', 'plus'], ['browse', 'Mods & modpacks', 'box'], S.me.role === 'Owner' && ['users', `Friends & users${S.st.requests ? ` <span class="chip o">${S.st.requests}</span>` : ''}`, 'users'], ['Owner', 'Admin'].includes(S.me.role) && ['node', 'Node', 'cpu'], S.me.role === 'Owner' && ['settings', 'Settings', 'cog']].filter(Boolean);
   $('#nav').innerHTML = nav.map(([h, l, i]) => `<a href="#${h}" class="${h === page || (h === 'servers' && page === 's') ? 'on' : ''}">${ic(i)}${l}</a>`).join('');
   $('#sl').innerHTML = S.servers.map(s => `<a href="#s/${s.id}/console" class="${page === 's' && s.id === S.srv ? 'on' : ''}"><span class="dot ${cls(s.status)}"></span><span class="grow">${esc(s.name)}</span></a>`).join('') || '<span class="mu sm" style="padding:0 12px">No servers yet</span>';
   const n = S.node;
@@ -219,7 +256,7 @@ function vServer() {
 function tConsole(s) {
   const on = s.status === 'online' || s.status === 'starting';
   return `<div class="cg"><div class="con"><div class="log" id="log" role="log" aria-live="off"></div>
-  <form class="cin" id="cform"><span>&gt;</span><input id="cmd" autocomplete="off" spellcheck="false" aria-label="Console command" placeholder="${on ? 'Type a command, for example list or say hi' : 'Start the server to send commands'}" ${on ? '' : 'disabled'}></form></div>
+  <div class="tc" id="tc" hidden></div><form class="cin" id="cform"><span>&gt;</span><input id="cmd" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="tc" spellcheck="false" aria-label="Console command" placeholder="${on ? 'Type a command, press Tab for suggestions' : 'Start the server to send commands'}" ${on ? '' : 'disabled'}></form></div>
   <div class="stk">
    <div class="stat"><div class="k"><span>CPU</span><span>of ${(S.node?.cpu?.threads || 4) * 100}%</span></div><div class="v" data-live="cpu" data-s="${s.id}"></div><svg class="spark" viewBox="0 0 100 30" preserveAspectRatio="none"><polyline data-live="spark" data-s="${s.id}" points=""/></svg></div>
    <div class="stat"><div class="k"><span>Memory</span></div><div class="v" data-live="mem" data-s="${s.id}"></div><div class="meter"><i data-live="memb" data-s="${s.id}"></i></div></div>
@@ -489,6 +526,7 @@ function vUsers() {
   if (!U) return spinner();
   const names = ids => (ids || []).map(id => byId(id)).filter(Boolean).map(s => `<span class="chip">${esc(s.name)}</span>`).join(' ') || '<span class="mu sm">None</span>';
   return `<div class="ph"><div><h1>Friends &amp; users</h1><p class="mu">Give friends their own login and choose what they can do on each server.</p></div><button class="b p" data-act="invite">${ic('plus')}Invite a friend</button></div>
+  ${U.requests.length ? `<h2 class="sec">Waiting for your approval</h2><div class="card" style="margin-bottom:24px">${U.requests.map(r => `<div class="tr"><div><b>${esc(r.username)}</b><span class="mu sm">${r.note ? esc(r.note) + ' · ' : ''}asked ${ago(r.createdAt)}</span></div><div class="row gap"><button class="b p sm" data-act="rqok" data-v="${esc(r.id)}">Approve</button><button class="b g sm" data-act="rqno" data-v="${esc(r.id)}">Decline</button></div></div>`).join('')}</div>` : ''}
   <div class="two"><div><div class="card" style="padding:6px 8px"><div class="scroll"><table class="tbl"><thead><tr><th>User</th><th>Role</th><th class="hide-s">Servers</th><th></th></tr></thead><tbody>
   ${U.users.map(u => `<tr><td><div class="nm">${face(u.username, 34)}<div><b>${esc(u.username)}</b><br><span class="mu sm">${u.lastSeen ? 'Seen ' + ago(u.lastSeen) : 'Never signed in'}${u.totp ? ' · 2FA on' : ''}</span></div></div></td><td>${u.role === 'Owner' ? '<span class="chip o">Owner</span>' : `<select data-role="${u.id}" style="width:auto" aria-label="Role for ${esc(u.username)}">${['Admin', 'Moderator', 'Player'].map(r => `<option ${r === u.role ? 'selected' : ''}>${r}</option>`).join('')}</select>`}</td><td class="hide-s">${u.role === 'Owner' ? '<span class="mu sm">All servers</span>' : names(u.servers)}</td><td class="act">${u.role === 'Owner' ? '' : `<button class="b g sm" data-act="uaccess" data-v="${u.id}">Servers</button><button class="b g sm ib" data-act="urm" data-v="${u.id}" aria-label="Remove ${esc(u.username)}">${ic('trash')}</button>`}</td></tr>`).join('')}
   </tbody></table></div></div>
@@ -522,7 +560,7 @@ function vSettings() {
    <div class="row gap"><button class="b p" data-act="savekey">Save key</button>${c.hasCurseforgeKey ? '<button class="b" data-act="testkey">Test key</button>' : ''}</div></div>
   <div class="card" style="display:grid;gap:14px"><h2 style="margin:0">General</h2>
    <label class="f"><span>Panel name</span><input id="pn" value="${esc(c.panelName)}"></label>
-   <label class="f"><span>Address friends use</span><input id="pa" value="${esc(c.publicAddress)}" placeholder="${esc(S.st.address)}"><span class="sm">Your public IP or domain. Shown next to each server so friends know where to connect.</span></label>
+   <label class="f"><span>Address friends use</span><input id="pa" value="${esc(c.publicAddress)}" placeholder="${esc(S.st.address)}"><span class="sm">Leave empty to use your public IP, which the panel looks up by itself. Or enter a domain. This only changes what is shown.</span></label>
    <button class="b p" data-act="savegen">Save</button></div>
   <div class="card" style="display:grid;gap:14px"><h2 style="margin:0">Discord notifications</h2>
    <label class="f"><span>Webhook link</span><input id="dw" value="${esc(c.discordWebhook)}" placeholder="https://discord.com/api/webhooks/…"><span class="sm">In Discord: channel settings, Integrations, Webhooks, New webhook, Copy link.</span></label>
@@ -532,6 +570,7 @@ function vSettings() {
    <button class="b p" data-act="savedc">Save</button></div>
   <div class="card" style="display:grid;gap:14px"><h2 style="margin:0">Security</h2>
    <div class="tr"><div><b>Lock after 5 wrong passwords</b><span class="mu sm">For 15 minutes</span></div><input type="checkbox" class="tg" id="lock" ${c.lockAfterFailures ? 'checked' : ''} aria-label="Lock after wrong passwords"></div>
+   <div class="tr"><div><b>Register page</b><span class="mu sm">People can ask for an account. They get in only after you approve them.</span></div><input type="checkbox" class="tg" id="regon" ${c.registration ? 'checked' : ''} aria-label="Register page"></div>
    <label class="f"><span>Stay signed in for</span><select id="sdays">${[1, 7, 30, 90].map(d => `<option value="${d}" ${+c.sessionDays === d ? 'selected' : ''}>${d} day${d > 1 ? 's' : ''}</option>`).join('')}</select></label>
    <p class="mu sm">Turn on two-factor sign-in for your own account under <a href="#account">My account</a>.</p>
    <button class="b p" data-act="savesec">Save</button></div></div>
@@ -542,7 +581,7 @@ function vAccount() {
   return `<div class="ph"><div class="row">${face(me.username, 48)}<div><h1>${esc(me.username)}</h1><p class="mu">${me.role}</p></div></div></div>
   <div class="grid g2"><form class="card" id="pwform" style="display:grid;gap:14px"><h2 style="margin:0">Change password</h2>
    <label class="f"><span>Current password</span><input id="pw0" type="password" autocomplete="current-password"></label>
-   <label class="f"><span>New password</span><input id="pw1" type="password" autocomplete="new-password" minlength="8"></label>
+   <label class="f"><span>New password</span><input id="pw1" type="password" autocomplete="new-password" minlength="10"><span class="sm">At least 10 characters. Your other devices are signed out.</span></label>
    <button class="b p" type="submit">Change password</button></form>
   <div class="card" style="display:grid;gap:14px"><h2 style="margin:0">Two-factor sign-in</h2>
    ${me.totp ? `<p class="mu">On. You enter a code from your authenticator app when you sign in.</p><label class="f"><span>Code from your app, to turn it off</span><input id="tf" inputmode="numeric" autocomplete="one-time-code"></label><button class="b d" data-act="2faoff">Turn off</button>`
@@ -564,11 +603,14 @@ function render() {
   if (fid && $('#' + fid) && /INPUT|TEXTAREA/.test($('#' + fid).tagName)) { const el = $('#' + fid); el.focus(); try { el.setSelectionRange(...sel); } catch { /* not text */ } }
   m.scrollTop = y;
   fillLog();
+  if (page !== 's' || S.tab !== 'console' || !$('#cmd') || $('#cmd').disabled) tc = null;
+  tcDraw();
   live();
 }
 let rr;
 const rerender = () => { clearTimeout(rr); rr = setTimeout(render, 50); };
 
+async function loadUsers() { const u = await attempt(() => GET('/api/users')); if (!u) return; S.users = u; S.st.requests = u.requests.length; render(); }
 async function refreshServers() { S.servers = await GET('/api/servers'); }
 async function loadTab() {
   const id = S.srv, t = S.tab, base = `/api/servers/${id}`;
@@ -600,7 +642,7 @@ async function go() {
   render();
   $('#main').scrollTop = 0;
   if (page === 'dashboard') { S.activity = await GET('/api/activity').catch(() => []); render(); }
-  if (page === 'users') { S.users = await attempt(() => GET('/api/users')); render(); }
+  if (page === 'users') loadUsers();
   if (page === 'node') { S.nodeInfo = await attempt(() => GET('/api/node')); render(); }
   if (page === 'settings') { S.settings = await attempt(() => GET('/api/settings')); render(); }
   if (page === 'create') wzLoad();
@@ -611,6 +653,7 @@ async function go() {
 const sid = () => S.srv, base = () => `/api/servers/${S.srv}`;
 const A = {
   close: closeM,
+  tcpick: v => { tcPick(+v); $('#cmd').value += ' '; $('#cmd').focus(); tcFind(); if (!tc.items.length && !tc.hint) tc = null; tcDraw(); },
   menu: () => $('#side').classList.toggle('open'),
   logout: async () => { await POST('/api/logout').catch(() => {}); location.href = '/'; },
   copy: v => copy(v),
@@ -663,6 +706,9 @@ const A = {
   doinst: async (v, t) => { const x = S.br.hits[v], s = $('#tsrv').value; t.disabled = true; t.innerHTML = '<span class="spin"></span>Installing…'; const r = await attempt(() => POST(`/api/servers/${s}/mods/install`, { platform: x.platform, projectId: x.id, fileId: $('#tver').value })); if (r) { closeM(); toast(`Installed ${r.installed.join(', ')}. Restart the server to load ${r.installed.length > 1 ? 'them' : 'it'}.`); } else { t.disabled = false; t.textContent = 'Install'; } },
   invite: () => modal('Invite a friend', `<label class="f"><span>Their name (just for you)</span><input id="iname" placeholder="Max"></label><label class="f"><span>Role</span><select id="irole">${['Player', 'Moderator', 'Admin'].map(r => `<option>${r}</option>`).join('')}</select></label><div class="f"><span>Servers they can use</span><div class="chk">${S.servers.map(s => `<label><input type="checkbox" class="isrv" value="${s.id}" checked>${esc(s.name)}</label>`).join('') || '<span class="mu sm">No servers yet</span>'}</div></div><div class="macts"><button class="b g" data-act="close">Cancel</button><button class="b p" data-act="inv2">Create invite link</button></div>`),
   inv2: async () => { const r = await attempt(() => POST('/api/invites', { name: $('#iname').value, role: $('#irole').value, servers: [...document.querySelectorAll('.isrv:checked')].map(c => c.value) })); if (!r) return; const url = `${location.origin}/invite/${r.token}`; modal('Invite link', `<p class="mu">Send this link to your friend. It works once and expires in 24 hours. They pick their own username and password.</p><div class="code"><pre>${esc(url)}</pre><button class="b sm" data-act="copy" data-v="${esc(url)}">${ic('copy')}Copy</button></div><div class="macts"><button class="b p" data-act="close">Done</button></div>`); S.users = await GET('/api/users'); render(); },
+  rqok: v => { const r = S.users.requests.find(x => x.id === v); modal(`Approve ${r.username}?`, `<p class="mu">Only approve people you know. Check with them that this is really their request.</p><label class="f"><span>Role</span><select id="rqr">${['Player', 'Moderator', 'Admin'].map(x => `<option>${x}</option>`).join('')}</select><span class="sm">Player is enough to start a server. Admins can run code on this machine.</span></label><div class="f"><span>Servers they can use</span><div class="chk">${S.servers.map(s => `<label><input type="checkbox" class="rsrv" value="${s.id}">${esc(s.name)}</label>`).join('') || '<span class="mu sm">No servers yet</span>'}</div></div><div class="macts"><button class="b g" data-act="close">Cancel</button><button class="b p" data-act="rqok2" data-v="${esc(v)}">Approve</button></div>`); },
+  rqok2: async v => { if (await attempt(() => POST(`/api/requests/${v}/approve`, { role: $('#rqr').value, servers: [...document.querySelectorAll('.rsrv:checked')].map(c => c.value) }), 'Approved. They can sign in now.')) { closeM(); loadUsers(); } },
+  rqno: async v => { if (await attempt(() => DEL(`/api/requests/${v}`), 'Declined')) loadUsers(); },
   invdel: async v => { if (await attempt(() => DEL(`/api/invites/${v}`))) { S.users = await GET('/api/users'); render(); } },
   uaccess: v => { const u = S.users.users.find(x => x.id === v); modal(`Servers for ${u.username}`, `<div class="chk">${S.servers.map(s => `<label><input type="checkbox" class="usrv" value="${s.id}" ${(u.servers || []).includes(s.id) ? 'checked' : ''}>${esc(s.name)}</label>`).join('')}</div><div class="macts"><button class="b g" data-act="close">Cancel</button><button class="b p" data-act="uaccess2" data-v="${v}">Save</button></div>`); },
   uaccess2: async v => { if (await attempt(() => PATCH(`/api/users/${v}`, { servers: [...document.querySelectorAll('.usrv:checked')].map(c => c.value) }), 'Saved')) { closeM(); S.users = await GET('/api/users'); render(); } },
@@ -672,7 +718,7 @@ const A = {
   testkey: async () => attempt(() => POST('/api/settings/test-curseforge'), 'The CurseForge key works'),
   savegen: async () => { if (await attempt(() => PATCH('/api/settings', { panelName: $('#pn').value, publicAddress: $('#pa').value }), 'Saved')) { S.st = await GET('/api/state'); render(); } },
   savedc: async () => attempt(() => PATCH('/api/settings', { discordWebhook: $('#dw').value, notify: { crash: $('#n1').checked, backup: $('#n2').checked, join: $('#n3').checked } }), 'Saved'),
-  savesec: async () => attempt(() => PATCH('/api/settings', { lockAfterFailures: $('#lock').checked, sessionDays: +$('#sdays').value }), 'Saved'),
+  savesec: async () => attempt(() => PATCH('/api/settings', { lockAfterFailures: $('#lock').checked, registration: $('#regon').checked, sessionDays: +$('#sdays').value }), 'Saved'),
   '2fastart': async () => { S.totp = await attempt(() => POST('/api/me/2fa/start')); render(); },
   '2faon': async () => { if (await attempt(() => POST('/api/me/2fa/enable', { code: $('#tf').value }), 'Two-factor sign-in is on')) { S.totp = null; S.me.totp = true; render(); } },
   '2faoff': async () => { if (await attempt(() => POST('/api/me/2fa/disable', { code: $('#tf').value }), 'Two-factor sign-in is off')) { S.me.totp = false; render(); } },
@@ -698,6 +744,7 @@ document.addEventListener('click', e => {
 let qT;
 document.addEventListener('input', e => {
   const t = e.target, w = S.wz;
+  if (t.id === 'cmd' && tc) { if (t.value) tcFind(); else tc = null; tcDraw(); }
   if (t.id === 'mq') { S.mq = t.value; $('#mrows').innerHTML = modRows(); }
   if (t.id === 'wq') { w.q = t.value; clearTimeout(qT); qT = setTimeout(() => { w.hits = null; w.err = ''; $('#wpl').innerHTML = packHits(); wzLoad(); }, 450); }
   if (t.id === 'wn') { w.name = t.value; const b = $('[data-act=wnext]'); if (b) b.disabled = !(w.eula && w.name.trim()); }
@@ -734,7 +781,7 @@ document.addEventListener('change', async e => {
 document.addEventListener('submit', async e => {
   e.preventDefault();
   const id = e.target.id;
-  if (id === 'cform') { const v = $('#cmd').value.trim(); if (!v) return; $('#cmd').value = ''; await attempt(() => POST(`${base()}/command`, { command: v })); }
+  if (id === 'cform') { const v = $('#cmd').value.trim(); if (!v) return; $('#cmd').value = ''; tc = null; tcDraw(); await attempt(() => POST(`${base()}/command`, { command: v })); }
   if (id === 'wlform') { const v = $('#wl').value.trim(); if (!v) return; if (await attempt(() => POST(`${base()}/players`, { action: 'whitelist-add', name: v }), `${v} added`)) { $('#wl').value = ''; setTimeout(loadTab, 1200); } }
   if (id === 'schform') { const f = S.schf; const r = await attempt(() => POST(`${base()}/schedules`, { name: $('#scn').value || ACT[f.action], when: f.when, time: $('#sct')?.value || f.time, day: +($('#scd')?.value ?? f.day), hours: +($('#sch')?.value || f.hours), minutes: +($('#scm')?.value || f.minutes), action: f.action, command: $('#scc')?.value || '', warn: $('#scwarn')?.checked ?? true }), 'Schedule added'); if (r) { S.schf = { when: 'daily', action: 'restart', time: '05:00', day: 0, hours: 6, minutes: 30 }; loadTab(); } }
   if (id === 'brf') brSearch();
@@ -743,32 +790,50 @@ document.addEventListener('submit', async e => {
   if (id === 'pwform') { if (await attempt(() => POST('/api/me/password', { current: $('#pw0').value, next: $('#pw1').value }), 'Password changed')) { $('#pw0').value = ''; $('#pw1').value = ''; } }
   if (id === 'lform') loginSubmit();
 });
-document.addEventListener('keydown', e => { if (e.key === 'Escape') { closeM(); $('#side').classList.remove('open'); } });
+document.addEventListener('keydown', e => { if (e.target.id === 'cmd') tcKey(e); if (e.key === 'Escape') { closeM(); $('#side').classList.remove('open'); } });
 
 /* ================= sign-in screens ================= */
 let loginMode = 'login', invite = null, needCode = false;
+// Passwords typed on a plain http page can be read along the way, unless it stays inside the home network.
+const exposed = () => location.protocol === 'http:' && !/^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|\[)|\.local$/.test(location.hostname) && location.hostname.includes('.');
+const PWHELP = 'At least 10 characters. Use one you have nowhere else.';
 function loginScreen() {
   $('#app').hidden = true;
   $('#login').hidden = false;
   const b = $('#lbody');
   if (loginMode === 'setup') b.innerHTML = `<h2 style="text-align:center;margin:0">Welcome</h2><p class="mu" style="text-align:center">Create the owner account for this panel.</p>
-   <label class="f"><span>Username</span><input id="lu" autocomplete="username"></label><label class="f"><span>Password</span><input id="lp" type="password" autocomplete="new-password" minlength="8"><span class="sm">At least 8 characters.</span></label><label class="f"><span>Password again</span><input id="lp2" type="password" autocomplete="new-password"></label><button class="b p" type="submit">Create account</button>`;
+   <label class="f"><span>Setup code</span><input id="ls" autocomplete="off" placeholder="XXXX-XXXX-XXXX"><span class="sm">The installer shows it. Or run: sudo cat /var/lib/zentrixhosting/setup-code</span></label><label class="f"><span>Username</span><input id="lu" autocomplete="username"></label><label class="f"><span>Password</span><input id="lp" type="password" autocomplete="new-password" minlength="10"><span class="sm">${PWHELP}</span></label><label class="f"><span>Password again</span><input id="lp2" type="password" autocomplete="new-password"></label><button class="b p" type="submit">Create account</button>`;
   else if (loginMode === 'invite') b.innerHTML = invite?.valid ? `<h2 style="text-align:center;margin:0">You are invited</h2><p class="mu" style="text-align:center">Pick a username and password to join as ${esc(invite.role)}.</p>
-   <label class="f"><span>Username</span><input id="lu" autocomplete="username" value="${esc(invite.name || '')}"></label><label class="f"><span>Password</span><input id="lp" type="password" autocomplete="new-password" minlength="8"><span class="sm">At least 8 characters.</span></label><button class="b p" type="submit">Join</button>`
+   <label class="f"><span>Username</span><input id="lu" autocomplete="username" value="${esc(invite.name || '')}"></label><label class="f"><span>Password</span><input id="lp" type="password" autocomplete="new-password" minlength="10"><span class="sm">${PWHELP}</span></label><button class="b p" type="submit">Join</button>`
     : `<h2 style="text-align:center;margin:0">This invite has expired</h2><p class="mu" style="text-align:center">Ask for a new link.</p><a class="b" href="/">Go to sign in</a>`;
+  else if (loginMode === 'register') b.innerHTML = !S.st.registration ? `<h2 style="text-align:center;margin:0">Registration is off</h2><p class="mu" style="text-align:center">Ask the owner for an invite link.</p><a class="b" href="/">Go to sign in</a>`
+    : `<h2 style="text-align:center;margin:0">Create an account</h2><p class="mu" style="text-align:center">The owner approves new accounts before they can sign in.</p>
+   <label class="f"><span>Username</span><input id="lu" autocomplete="username" minlength="3" maxlength="24" required></label><label class="f"><span>Password</span><input id="lp" type="password" autocomplete="new-password" minlength="10" maxlength="200" required><span class="sm">${PWHELP}</span></label><label class="f"><span>Password again</span><input id="lp2" type="password" autocomplete="new-password" required></label>
+   <label class="f"><span>Who are you? (optional)</span><input id="ln" maxlength="100" placeholder="Max from school"><span class="sm">Helps the owner recognise you.</span></label><button class="b p" type="submit">Ask for an account</button><p class="mu sm" style="text-align:center">Already have one? <a href="/">Sign in</a></p>`;
+  else if (loginMode === 'sent') b.innerHTML = `<h2 style="text-align:center;margin:0">Request sent</h2><p class="mu" style="text-align:center">Once the owner approves your account, sign in with the username and password you just chose.</p><a class="b p" href="/">Go to sign in</a>`;
   else b.innerHTML = `<p class="mu" style="text-align:center">Sign in to ${esc(S.st.panelName)}</p>
    <label class="f"><span>Username</span><input id="lu" autocomplete="username"></label><label class="f"><span>Password</span><input id="lp" type="password" autocomplete="current-password"></label>
    ${needCode ? '<label class="f"><span>Code from your authenticator app</span><input id="lc" inputmode="numeric" autocomplete="one-time-code"></label>' : ''}
-   <label class="row sm mu"><input type="checkbox" id="lr" checked> Keep me signed in</label><button class="b p" type="submit">Sign in</button>`;
+   <label class="row sm mu"><input type="checkbox" id="lr" checked> Keep me signed in</label><button class="b p" type="submit">Sign in</button>${S.st.registration ? '<p class="mu sm" style="text-align:center">New here? <a href="/register">Create an account</a></p>' : ''}`;
+  if (exposed()) b.insertAdjacentHTML('afterbegin', '<div class="warn sm">This page is not encrypted, so others on the way could read your password. Ask the owner to set up HTTPS.</div>');
   b.insertAdjacentHTML('beforeend', '<p class="err" id="lerr" role="alert"></p>');
   b.querySelector('input')?.focus();
 }
 async function loginSubmit() {
   const err = m => { $('#lerr').textContent = m; };
+  const btn = $('#lbody button[type=submit]');
+  if (!btn || btn.disabled) return;
+  btn.disabled = true;
+  err('');
   try {
     if (loginMode === 'setup') {
       if ($('#lp').value !== $('#lp2').value) return err('The passwords do not match');
-      await POST('/api/setup', { username: $('#lu').value.trim(), password: $('#lp').value });
+      await POST('/api/setup', { code: $('#ls').value, username: $('#lu').value.trim(), password: $('#lp').value });
+    } else if (loginMode === 'register') {
+      if ($('#lp').value !== $('#lp2').value) return err('The passwords do not match');
+      await POST('/api/register', { username: $('#lu').value.trim(), password: $('#lp').value, note: $('#ln').value });
+      loginMode = 'sent';
+      return loginScreen();
     } else if (loginMode === 'invite') {
       await POST(`/api/invite/${invite.token}`, { username: $('#lu').value.trim(), password: $('#lp').value });
       history.replaceState(null, '', '/');
@@ -777,8 +842,8 @@ async function loginSubmit() {
       const r = await POST('/api/login', { username: u, password: p, code: $('#lc')?.value, remember: $('#lr').checked });
       if (r.needCode) { needCode = true; loginScreen(); $('#lu').value = u; $('#lp').value = p; $('#lc').focus(); return; }
     }
-    boot();
-  } catch (e) { err(e.message); }
+    await boot();
+  } catch (e) { err(e.message); } finally { btn.disabled = false; }
 }
 
 async function boot() {
@@ -786,8 +851,8 @@ async function boot() {
   document.title = S.st.panelName;
   const m = location.pathname.match(/^\/invite\/([\w-]+)/);
   if (m && !S.st.user) { loginMode = 'invite'; invite = { token: m[1], ...(await GET(`/api/invite/${m[1]}`)) }; return loginScreen(); }
-  if (!S.st.user) { loginMode = S.st.needsSetup ? 'setup' : 'login'; return loginScreen(); }
-  if (m) history.replaceState(null, '', '/');
+  if (!S.st.user) { loginMode = S.st.needsSetup ? 'setup' : location.pathname === '/register' ? 'register' : 'login'; return loginScreen(); }
+  if (m || location.pathname !== '/') history.replaceState(null, '', '/');
   S.me = S.st.user;
   $('#login').hidden = true;
   $('#app').hidden = false;
