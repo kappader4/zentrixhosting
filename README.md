@@ -15,7 +15,7 @@ A self-hosted web panel for running Minecraft servers with your friends, in the 
 - **Schedules**: daily restarts with a chat warning, backups every few hours, stop when nobody is online, or any command.
 - **Friends**: invite links, a register page where you approve each person, and four roles (Owner, Admin, Moderator, Player) with access per server.
 - **Discord notifications** for crashes, backups and players joining.
-- Two-factor sign-in, lockout after wrong passwords, and optional HTTPS with your own domain.
+- Sign-in codes by email, optional two-factor sign-in with an authenticator app, lockout after wrong passwords, and optional HTTPS with your own domain.
 
 ## Install
 
@@ -63,6 +63,16 @@ sudo bash /opt/zentrixhosting/uninstall.sh --purge  # deletes everything
 ### If a CurseForge pack has mods that need a manual download
 
 Some mod authors block downloads through other apps. The panel never works around that. After the install, the Mods tab lists those mods with links: download each file and upload it into the `mods` folder in the Files tab.
+
+## Sign-in codes by email
+
+Every account has an email address. Accounts from before this version are asked for one at their next sign-in. To have the panel send a code to it at each sign-in, it needs a mail account to send from:
+
+1. Make an app password for your mail account. Gmail: [myaccount.google.com/apppasswords](https://myaccount.google.com/apppasswords) (needs 2-step verification). iCloud: [account.apple.com](https://account.apple.com), App-Specific Passwords.
+2. In the panel, open Settings, Email codes at sign-in, pick your provider and fill in the form.
+3. Type in the test code you get. The codes are on for everyone from then on.
+
+If the mail account ever stops working and nobody can sign in, run `sudo touch /var/lib/zentrixhosting/no-email-codes` on the server. Codes are off while that file exists.
 
 ## Where things live
 
