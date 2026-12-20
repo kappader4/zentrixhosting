@@ -1,10 +1,12 @@
 import { db } from './store.js';
 import { UA } from './util.js';
+import { link } from './link.js';
 
 export const validWebhook = url => !url || /^https:\/\/(discord|discordapp)\.com\/api\/webhooks\/\d+\/[\w-]+$/.test(url);
 
 /** Post to the Discord webhook if that kind of notice is turned on. kind: crash, backup, join. */
 export async function notify(kind, text) {
+  if (link.emit) return link.emit({ t: 'notify', kind, text });
   const url = db.config.discordWebhook;
   if (!url || !db.config.notify?.[kind] || !validWebhook(url)) return;
   try {

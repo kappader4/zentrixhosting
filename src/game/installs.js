@@ -1,13 +1,13 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import { DIRS, persist, logActivity } from './store.js';
-import { download, extractZip, readZipJSON, flatten, pool, safeJoin, HttpError } from './util.js';
-import { installLoader, runInstaller, detectLaunch, findInstaller } from './loaders.js';
-import { javaFor, ensureJava } from './java.js';
-import * as mr from './modrinth.js';
-import * as cf from './curseforge.js';
-import { rt, setStatus, panelLog, serverDir, start, stop, isRunning, bus } from './servers.js';
+import { DIRS, persist, logActivity } from '../store.js';
+import { download, extractZip, readZipJSON, flatten, pool, safeJoin, HttpError } from '../util.js';
+import { installLoader, runInstaller, detectLaunch, findInstaller } from '../loaders.js';
+import { javaFor, ensureJava } from '../java.js';
+import * as mr from '../modrinth.js';
+import * as cf from '../curseforge.js';
+import { rt, setStatus, panelLog, serverDir, start, stop, isRunning, bus } from './process.js';
 
 function progress(s, pct, step) {
   const r = rt(s.id);

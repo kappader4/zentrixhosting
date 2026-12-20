@@ -1,6 +1,6 @@
 {
   "name": "zentrixhosting",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Self-hosted Minecraft server panel with Modrinth and CurseForge modpack support",
   "type": "module",
   "main": "src/index.js",

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { link } from './link.js';
 
 export const DATA = path.resolve(process.env.ZENTRIX_DATA || 'data');
 export const DIRS = {
@@ -10,6 +11,7 @@ export const DIRS = {
   tmp: path.join(DATA, 'tmp'),
 };
 for (const d of [DATA, ...Object.values(DIRS)]) fs.mkdirSync(d, { recursive: true });
+if (process.platform !== 'win32' && !process.env.ZENTRIX_AGENT) for (const [d, mode] of [[DATA, 0o711], [DIRS.java, 0o755], [DIRS.servers, 0o700], [DIRS.backups, 0o700], [DIRS.tmp, 0o700]]) fs.chmodSync(d, mode);
 
 const file = n => path.join(DATA, n + '.json');
 
@@ -46,6 +48,7 @@ export const db = {
 const timers = {};
 /** Save a section soon (coalesces bursts of changes). */
 export function persist(name = 'data') {
+  if (link.emit) return link.emit({ t: 'meta' });
   clearTimeout(timers[name]);
   timers[name] = setTimeout(() => write(name, db[name]), 200);
 }
@@ -54,6 +57,7 @@ export function persistNow() {
 }
 
 export function logActivity(text, serverId = null) {
+  if (link.emit) return link.emit({ t: 'activity', text });
   db.data.activity.unshift({ text, serverId, at: Date.now() });
   db.data.activity.length = Math.min(db.data.activity.length, 200);
   persist();

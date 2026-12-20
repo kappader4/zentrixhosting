@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DIRS } from './store.js';
 import { download, run } from './util.js';
+import { link } from './link.js';
 
 export const JAVA_VERSIONS = [8, 17, 21, 25];
 
@@ -32,6 +33,7 @@ export function installedJava() {
 const pending = new Map();
 /** Make sure Eclipse Temurin <v> is installed; returns the java binary path. */
 export function ensureJava(v, log = () => {}) {
+  if (link.ask) return link.ask('java', v); // the panel installs Java, so no game server can swap it for the others
   if (fs.existsSync(bin(v))) return Promise.resolve(bin(v));
   if (process.platform === 'win32') return Promise.resolve('java'); // development on Windows: use the java on PATH
   if (!pending.has(v)) pending.set(v, installJava(v, log).finally(() => pending.delete(v)));

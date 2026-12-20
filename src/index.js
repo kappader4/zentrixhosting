@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import fsp from 'node:fs/promises';
 import path from 'node:path';
 import http from 'node:http';
 import os from 'node:os';
@@ -8,12 +7,11 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { WebSocketServer } from 'ws';
 
-import { db, DIRS, persist, persistNow, logActivity, newToken } from './store.js';
-import { HttpError, safeJoin, readProps, writeProps, VERSION } from './util.js';
+import { db, persist, persistNow, logActivity, newToken } from './store.js';
+import { HttpError, VERSION } from './util.js';
 import * as auth from './auth.js';
-import * as srv from './servers.js';
-import * as installs from './installs.js';
-import * as mods from './mods.js';
+import * as srv from './games.js';
+import { shape, cleanMod } from './shape.js';
 import * as backups from './backups.js';
 import * as sched from './scheduler.js';
 import * as mr from './modrinth.js';
@@ -26,10 +24,13 @@ import { validWebhook } from './notify.js';
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const PORT = +(process.env.ZENTRIX_PORT || 8080);
 const HOST = process.env.ZENTRIX_HOST || '0.0.0.0';
+// With HTTPS the proxy reaches us over a private socket instead of a port. Mods can connect to any port on
+// this machine, so on a port nobody is believed about who they are (X-Forwarded-For).
+const SOCKET = process.env.ZENTRIX_SOCKET || '';
 
 const app = express();
 app.disable('x-powered-by');
-app.set('trust proxy', 'loopback');
+app.set('trust proxy', SOCKET || process.env.ZENTRIX_TRUST_PROXY === '1' ? (addr, i) => i === 0 : false);
 app.use((req, res, next) => {
   res.set({
     'X-Frame-Options': 'DENY', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin',
@@ -205,7 +206,7 @@ const visible = u => db.data.servers.filter(s => auth.can(u, 'view', s.id));
 
 app.get('/api/servers', (req, res) => res.json(visible(req.user).map(srv.summary)));
 
-app.post('/api/servers', (req, res) => {
+app.post('/api/servers', async (req, res) => {
   auth.need(req.user, 'create');
   const b = req.body;
   const t = b.source?.type;
@@ -220,20 +221,17 @@ app.post('/api/servers', (req, res) => {
   if (req.user.role !== 'Owner') req.user.servers = [...new Set([...(req.user.servers || []), s.id])];
   persist();
   logActivity(`${req.user.username} created ${s.name}`, s.id);
-  if (t !== 'zip') installs.install(s, { autostart: !!b.autostart });
-  else srv.setStatus(s.id, 'offline');
+  if (t !== 'zip') await srv.call(s, 'POST', '/install', { autostart: !!b.autostart });
   res.json({ id: s.id, needsUpload: t === 'zip' });
 });
 
 app.put('/api/servers/:id/import', server('config'), async (req, res) => {
-  const tmp = path.join(DIRS.tmp, `${req.server.id}-import.zip`);
-  await pipeline(req, fs.createWriteStream(tmp));
-  installs.install(req.server, { autostart: req.query.autostart === '1' });
+  await srv.upload(req.server, `/import?autostart=${req.query.autostart === '1' ? 1 : 0}`, req);
   res.json({ ok: true });
 });
 
-app.get('/api/servers/:id', server('view'), (req, res) => {
-  res.json({ ...srv.summary(req.server), schedules: (req.server.schedules || []).map(x => ({ ...x, text: sched.describe(x) })), disk: srv.diskUsage(req.server.id) });
+app.get('/api/servers/:id', server('view'), async (req, res) => {
+  res.json({ ...srv.summary(req.server), schedules: (req.server.schedules || []).map(x => ({ ...x, text: sched.describe(x) })), disk: await srv.diskUsage(req.server) });
 });
 
 app.patch('/api/servers/:id', server('config'), (req, res) => {
@@ -253,6 +251,7 @@ app.patch('/api/servers/:id', server('config'), (req, res) => {
 app.delete('/api/servers/:id', owner, async (req, res) => {
   const s = srv.get(req.params.id);
   await srv.remove(s);
+  await backups.removeAll(s);
   logActivity(`${req.user.username} deleted ${s.name}`);
   res.json({ ok: true });
 });
@@ -260,16 +259,16 @@ app.delete('/api/servers/:id', owner, async (req, res) => {
 app.post('/api/servers/:id/power', (req, res, next) => server(req.body.action === 'start' ? 'start' : 'power')(req, res, next), async (req, res) => {
   const s = req.server, a = req.body.action;
   if (a === 'start') await srv.start(s);
-  else if (a === 'stop') srv.stop(s);
+  else if (a === 'stop') srv.stop(s).catch(() => {});
   else if (a === 'restart') srv.restart(s).catch(() => {});
-  else if (a === 'kill') srv.kill(s);
+  else if (a === 'kill') await srv.kill(s);
   else throw new HttpError(400, 'Unknown action');
   logActivity(`${req.user.username}: ${a} ${s.name}`, s.id);
   res.json({ ok: true });
 });
 
-app.post('/api/servers/:id/command', server('console'), (req, res) => {
-  srv.command(req.server, req.body.command);
+app.post('/api/servers/:id/command', server('console'), async (req, res) => {
+  await srv.command(req.server, req.body.command);
   res.json({ ok: true });
 });
 
@@ -281,105 +280,84 @@ app.post('/api/servers/:id/reinstall', server('config'), async (req, res) => {
   if (s.source.type === 'zip') throw new HttpError(400, 'Imported servers cannot be reinstalled. Upload a new zip instead.');
   if (srv.isRunning(s)) await srv.stop(s);
   if (s.launch) await backups.create(s, 'before-reinstall').catch(() => {});
-  await installs.cleanForReinstall(s);
   persist();
-  installs.install(s);
+  await srv.call(s, 'POST', '/reinstall');
   logActivity(`${req.user.username} reinstalled ${s.name}`, s.id);
   res.json({ ok: true });
 });
 
 /* ---------- server.properties ---------- */
-const propsFile = s => path.join(srv.serverDir(s.id), 'server.properties');
-app.get('/api/servers/:id/properties', server('config'), (req, res) => res.json(readProps(propsFile(req.server))));
-app.put('/api/servers/:id/properties', server('config'), (req, res) => {
+const enc = encodeURIComponent;
+app.get('/api/servers/:id/properties', server('config'), async (req, res) => {
+  const p = await srv.call(req.server, 'GET', '/properties');
+  res.json(Object.fromEntries(Object.entries(p && typeof p === 'object' ? p : {}).slice(0, 500).map(([k, v]) => [k, shape('s', v)])));
+});
+app.put('/api/servers/:id/properties', server('config'), async (req, res) => {
   const changes = {};
   for (const [k, v] of Object.entries(req.body || {})) {
     if (!/^[a-z0-9.-]+$/.test(k) || k === 'server-port') continue;
     changes[k] = String(v).replace(/[\r\n]/g, ' ');
   }
-  writeProps(propsFile(req.server), changes);
+  await srv.call(req.server, 'PUT', '/properties', changes);
   res.json({ ok: true });
 });
 
 /* ---------- files ---------- */
-const root = s => srv.serverDir(s.id);
-app.get('/api/servers/:id/files', server('files'), async (req, res) => {
-  const dir = safeJoin(root(req.server), req.query.path);
-  const items = await fsp.readdir(dir, { withFileTypes: true }).catch(() => { throw new HttpError(404, 'Folder not found'); });
-  const out = await Promise.all(items.map(async e => {
-    const st = await fsp.stat(path.join(dir, e.name)).catch(() => null);
-    return { name: e.name, dir: e.isDirectory(), size: st?.size || 0, mtime: st?.mtimeMs || 0 };
-  }));
-  res.json(out.sort((a, b) => (b.dir - a.dir) || a.name.localeCompare(b.name)));
-});
+const where = req => `path=${enc(String(req.query.path || ''))}`;
+app.get('/api/servers/:id/files', server('files'), async (req, res) => res.json(shape([{ name: 's', dir: 'b', size: 'n', mtime: 'n' }], await srv.call(req.server, 'GET', '/files?' + where(req)))));
 app.get('/api/servers/:id/files/read', server('files'), async (req, res) => {
-  const f = safeJoin(root(req.server), req.query.path);
-  const st = await fsp.stat(f).catch(() => { throw new HttpError(404, 'File not found'); });
-  if (st.isDirectory()) throw new HttpError(400, 'That is a folder');
-  if (st.size > 2 * 1024 * 1024) return res.json({ binary: true, size: st.size });
-  const buf = await fsp.readFile(f);
-  if (buf.subarray(0, 8000).includes(0)) return res.json({ binary: true, size: st.size });
-  res.json({ text: buf.toString('utf8'), size: st.size });
+  const f = shape({ text: 'l', size: 'n', binary: 'b' }, await srv.call(req.server, 'GET', '/read?' + where(req)));
+  res.json(f.binary ? { binary: true, size: f.size } : { text: f.text, size: f.size });
 });
-app.get('/api/servers/:id/files/download', server('files'), (req, res) => {
-  const f = safeJoin(root(req.server), req.query.path);
-  if (!fs.existsSync(f) || fs.statSync(f).isDirectory()) throw new HttpError(404, 'File not found');
+app.get('/api/servers/:id/files/download', server('files'), async (req, res) => {
+  const file = await srv.fetchStream(req.server, '/download?' + where(req));
   // Never as a script or page, so an uploaded file cannot run inside the panel.
-  res.download(f, { headers: { 'Content-Type': 'application/octet-stream' } });
+  res.attachment(path.posix.basename(String(req.query.path || 'file').replace(/\\/g, '/')));
+  res.type('application/octet-stream');
+  await pipeline(file, res);
 });
-app.put('/api/servers/:id/files/write', server('files'), async (req, res) => {
-  const f = safeJoin(root(req.server), req.query.path);
-  if (f === root(req.server)) throw new HttpError(400, 'Give a file name');
-  await fsp.mkdir(path.dirname(f), { recursive: true });
-  await pipeline(req, fs.createWriteStream(f));
-  res.json({ ok: true });
-});
-app.post('/api/servers/:id/files/mkdir', server('files'), async (req, res) => {
-  await fsp.mkdir(safeJoin(root(req.server), req.body.path), { recursive: true });
-  res.json({ ok: true });
-});
-app.post('/api/servers/:id/files/delete', server('files'), async (req, res) => {
-  const f = safeJoin(root(req.server), req.body.path);
-  if (f === root(req.server)) throw new HttpError(400, 'Cannot delete the server folder');
-  await fsp.rm(f, { recursive: true, force: true });
-  res.json({ ok: true });
-});
-app.post('/api/servers/:id/files/rename', server('files'), async (req, res) => {
-  await fsp.rename(safeJoin(root(req.server), req.body.from), safeJoin(root(req.server), req.body.to));
-  res.json({ ok: true });
-});
+app.put('/api/servers/:id/files/write', server('files'), async (req, res) => { await srv.upload(req.server, '/write?' + where(req), req); res.json({ ok: true }); });
+const fileOp = op => async (req, res) => { const { path: p, from, to } = req.body; await srv.call(req.server, 'POST', op, { path: p, from, to }); res.json({ ok: true }); };
+app.post('/api/servers/:id/files/mkdir', server('files'), fileOp('/mkdir'));
+app.post('/api/servers/:id/files/delete', server('files'), fileOp('/delete'));
+app.post('/api/servers/:id/files/rename', server('files'), fileOp('/rename'));
 
 /* ---------- mods ---------- */
 const jar = f => { if (typeof f !== 'string' || !/^[^\\/]+\.jar(\.disabled)?$/.test(f)) throw new HttpError(400, 'That is not a mod file'); return f; };
-app.get('/api/servers/:id/mods', server('mods'), async (req, res) => res.json({ folder: mods.addonDir(req.server), mods: await mods.list(req.server), blocked: req.server.blocked || [] }));
+const installed = v => ({ installed: shape({ installed: ['s'] }, v).installed });
+app.get('/api/servers/:id/mods', server('mods'), async (req, res) => {
+  const m = await srv.call(req.server, 'GET', '/mods');
+  res.json({ ...shape({ folder: 's', blocked: [{ name: 's', fileName: 's', url: 'u' }] }, m), mods: (Array.isArray(m?.mods) ? m.mods : []).slice(0, 5000).map(cleanMod) });
+});
 app.post('/api/servers/:id/mods/install', server('mods'), async (req, res) => {
   const { platform, projectId, fileId } = req.body;
   if (!['modrinth', 'curseforge'].includes(platform)) throw new HttpError(400, 'Unknown site');
-  const names = await mods.install(req.server, platform, projectId, fileId);
-  logActivity(`${names[0]} installed on ${req.server.name}`, req.server.id);
-  res.json({ installed: names });
+  const out = installed(await srv.call(req.server, 'POST', '/mods/install', { platform, projectId, fileId }));
+  logActivity(`${out.installed[0] || 'A mod'} installed on ${req.server.name}`, req.server.id);
+  res.json(out);
 });
-app.post('/api/servers/:id/mods/toggle', server('mods'), async (req, res) => res.json({ file: await mods.toggle(req.server, jar(req.body.file)) }));
-app.post('/api/servers/:id/mods/delete', server('mods'), async (req, res) => { await mods.remove(req.server, jar(req.body.file)); res.json({ ok: true }); });
-app.post('/api/servers/:id/mods/check', server('mods'), async (req, res) => res.json(await mods.checkUpdates(req.server)));
-app.post('/api/servers/:id/mods/update', server('mods'), async (req, res) => res.json({ installed: await mods.update(req.server, jar(req.body.file), req.body.platform, req.body.id) }));
+app.post('/api/servers/:id/mods/toggle', server('mods'), async (req, res) => res.json(shape({ file: 's' }, await srv.call(req.server, 'POST', '/mods/toggle', { file: jar(req.body.file) }))));
+app.post('/api/servers/:id/mods/delete', server('mods'), async (req, res) => { await srv.call(req.server, 'POST', '/mods/delete', { file: jar(req.body.file) }); res.json({ ok: true }); });
+app.post('/api/servers/:id/mods/check', server('mods'), async (req, res) => {
+  const list = await srv.call(req.server, 'POST', '/mods/check');
+  res.json(shape([{ file: 's', name: 's', from: 's', to: 's', platform: 's', id: 's' }], list));
+});
+app.post('/api/servers/:id/mods/update', server('mods'), async (req, res) => res.json(installed(await srv.call(req.server, 'POST', '/mods/update', { file: jar(req.body.file), platform: req.body.platform, id: req.body.id }))));
 
 /* ---------- players ---------- */
-const readList = (s, f) => { try { return JSON.parse(fs.readFileSync(path.join(root(s), f), 'utf8')).map(x => x.name).filter(Boolean); } catch { return []; } };
-app.get('/api/servers/:id/players', server('players'), (req, res) => {
-  const s = req.server, p = readProps(propsFile(s));
-  res.json({ online: [...srv.rt(s.id).players], max: +(p['max-players'] || 20), whitelistOn: p['white-list'] === 'true', whitelist: readList(s, 'whitelist.json'), ops: readList(s, 'ops.json'), banned: readList(s, 'banned-players.json'), running: srv.isRunning(s) });
-});
-app.post('/api/servers/:id/players', server('players'), (req, res) => {
+app.get('/api/servers/:id/players', server('players'), async (req, res) => res.json(shape({ online: ['s'], max: 'n', whitelistOn: 'b', whitelist: ['s'], ops: ['s'], banned: ['s'], running: 'b' }, await srv.call(req.server, 'GET', '/players'))));
+app.post('/api/servers/:id/players', server('players'), async (req, res) => {
   const s = req.server, { action, name = '', reason = '' } = req.body;
   if (name && !/^[A-Za-z0-9_]{2,16}$/.test(name)) throw new HttpError(400, 'That is not a valid Minecraft username');
   const cmds = { op: `op ${name}`, deop: `deop ${name}`, kick: `kick ${name} ${reason}`, ban: `ban ${name} ${reason}`, pardon: `pardon ${name}`, 'whitelist-add': `whitelist add ${name}`, 'whitelist-remove': `whitelist remove ${name}`, 'whitelist-on': 'whitelist on', 'whitelist-off': 'whitelist off' };
-  if (!cmds[action]) throw new HttpError(400, 'Unknown action');
+  if (!Object.hasOwn(cmds, String(action))) throw new HttpError(400, 'Unknown action');
   if (!srv.isRunning(s)) {
-    if (action === 'whitelist-on' || action === 'whitelist-off') { writeProps(propsFile(s), { 'white-list': action === 'whitelist-on', 'enforce-whitelist': action === 'whitelist-on' }); return res.json({ ok: true }); }
-    throw new HttpError(409, 'Start the server first. Minecraft needs to be running to look up the player.');
+    const on = action === 'whitelist-on';
+    if (!on && action !== 'whitelist-off') throw new HttpError(409, 'Start the server first. Minecraft needs to be running to look up the player.');
+    await srv.call(s, 'PUT', '/properties', { 'white-list': on, 'enforce-whitelist': on });
+    return res.json({ ok: true });
   }
-  srv.command(s, cmds[action].replace(/[\r\n]/g, ' ').trim());
+  await srv.command(s, cmds[action].replace(/[\r\n]/g, ' ').trim());
   res.json({ ok: true });
 });
 
@@ -481,9 +459,9 @@ app.delete('/api/invites/:token', owner, (req, res) => {
 });
 
 /* ---------- node, settings, activity ---------- */
-app.get('/api/node', (req, res) => {
+app.get('/api/node', async (req, res) => {
   if (!['Owner', 'Admin'].includes(req.user.role)) throw new HttpError(403, 'Only owners and admins can see the node');
-  res.json({ ...system.info(), servers: db.data.servers.map(s => ({ id: s.id, name: s.name, port: s.port, java: s.java, disk: srv.diskUsage(s.id) })) });
+  res.json({ ...system.info(), isolated: srv.isolated, servers: await Promise.all(db.data.servers.map(async s => ({ id: s.id, name: s.name, port: s.port, java: s.java, disk: await srv.diskUsage(s) }))) });
 });
 app.get('/api/settings', owner, (req, res) => {
   const { curseforgeKey, ...rest } = db.config;
@@ -578,12 +556,13 @@ srv.bus.on('stats', list => {
 });
 
 /* ---------- start and stop ---------- */
-for (const s of db.data.servers) if (!s.launch && !s.installError) s.installError = 'The install was interrupted. Use Reinstall in the Config tab.';
-httpServer.listen(PORT, HOST, () => {
+if (SOCKET) fs.rmSync(SOCKET, { force: true });
+httpServer.listen(SOCKET ? { path: SOCKET } : { port: PORT, host: HOST }, () => {
+  if (SOCKET) fs.chmodSync(SOCKET, 0o660); // us and the proxy, not the game servers
   system.watchPublicIp();
-  console.log(`ZentrixHosting ${VERSION} is running on http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`);
+  console.log(`ZentrixHosting ${VERSION} is running on ${SOCKET || `http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`}`);
   if (!db.data.users.length) console.log(`Setup code for creating the owner account: ${auth.setupCode()}`);
-  setTimeout(() => { for (const s of db.data.servers) if (s.startOnBoot && s.launch) srv.start(s).catch(e => srv.panelLog(s.id, 'Could not start: ' + e.message)); }, 3000);
+  srv.boot();
 });
 
 let quitting = false;

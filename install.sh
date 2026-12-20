@@ -13,6 +13,8 @@ DATA=/var/lib/zentrixhosting
 CONF=/etc/zentrixhosting.env
 SVC=zentrixhosting
 RUNAS=zentrix
+GAMES=/var/lib/zentrixhosting-games
+SLOTS=20
 
 OR='\033[38;5;208m'; DIM='\033[2m'; OFF='\033[0m'
 say()  { echo -e "${OR}==>${OFF} $*"; }
@@ -41,7 +43,7 @@ UPDATING=0; [ -d "$APP/.git" ] && UPDATING=1
 say "Installing system packages"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq curl ca-certificates git tar gnupg >/dev/null
+apt-get install -y -qq curl ca-certificates git tar gnupg nftables >/dev/null
 
 NODE_MAJOR=0
 command -v node >/dev/null && NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]')"
@@ -58,7 +60,16 @@ if ! id "$RUNAS" >/dev/null 2>&1; then
 fi
 mkdir -p "$DATA"
 chown "$RUNAS:$RUNAS" "$DATA"
-chmod 750 "$DATA"
+chmod 711 "$DATA"
+
+say "Preparing a separate user for each game server"
+mkdir -p "$GAMES"
+chown root:root "$GAMES"
+chmod 711 "$GAMES"
+for n in $(seq 1 "$SLOTS"); do
+  id "zxgame$n" >/dev/null 2>&1 || useradd --system --user-group --no-create-home --home-dir "$GAMES/$n" --shell /usr/sbin/nologin "zxgame$n"
+  install -d -o "zxgame$n" -g "zxgame$n" -m 700 "$GAMES/$n"
+done
 
 if [ "$UPDATING" -eq 1 ]; then
   say "Updating ZentrixHosting"
@@ -70,21 +81,32 @@ else
   git clone -q --depth 1 --branch "$BRANCH" "$REPO" "$APP"
 fi
 cd "$APP"
-npm ci --omit=dev --no-audit --no-fund --loglevel=error
+npm ci --omit=dev --ignore-scripts --no-audit --no-fund --loglevel=error
 chown -R root:root "$APP"
 
-HOST=0.0.0.0; [ -n "$DOMAIN" ] && HOST=127.0.0.1
+# With a domain only the HTTPS proxy can reach the panel, over a private socket. Game servers can open any port.
+SOCK=""; [ -n "$DOMAIN" ] && SOCK=/run/zentrixhosting/panel.sock
 cat > "$CONF" <<EOF
 PORT=$PORT
 DOMAIN=$DOMAIN
 ZENTRIX_PORT=$PORT
-ZENTRIX_HOST=$HOST
+ZENTRIX_HOST=0.0.0.0
+ZENTRIX_SOCKET=$SOCK
+ZENTRIX_GAME_SOCKETS=/run/zentrix-games
+ZENTRIX_GAME_SLOTS=$SLOTS
 ZENTRIX_DATA=$DATA
 NODE_ENV=production
 EOF
 chmod 644 "$CONF"
 
-say "Setting up the system service"
+say "Stopping the panel and its game servers for the update"
+systemctl stop "$SVC" 2>/dev/null || true
+systemctl stop 'zentrix-game@*.service' 2>/dev/null || true
+install -d -o "$RUNAS" -g "$RUNAS" -m 755 "$DATA/java"
+install -d -o "$RUNAS" -g "$RUNAS" -m 700 "$DATA/wipe"
+"$NODE_BIN" "$APP/deploy/migrate.mjs" "$DATA" "$GAMES" "$SLOTS"
+
+say "Setting up the system services"
 cat > "/etc/systemd/system/$SVC.service" <<EOF
 [Unit]
 Description=ZentrixHosting game server panel
@@ -100,19 +122,131 @@ WorkingDirectory=$DATA
 ExecStart=$NODE_BIN $APP/src/index.js
 Restart=on-failure
 RestartSec=5
-# Give Minecraft servers time to save and stop when the panel stops.
-KillMode=mixed
 TimeoutStopSec=150
 LimitNOFILE=65536
+RuntimeDirectory=zentrixhosting
+RuntimeDirectoryMode=0750
 NoNewPrivileges=true
-ProtectSystem=full
+CapabilityBoundingSet=
+ProtectSystem=strict
+ReadWritePaths=$DATA
 ProtectHome=true
+ProtectProc=invisible
 PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+RestrictRealtime=true
+LockPersonality=true
 
 [Install]
 WantedBy=multi-user.target
 EOF
+
+# One of these per game server. It runs the server and everything that touches its files.
+cat > /etc/systemd/system/zentrix-game@.socket <<EOF
+[Unit]
+Description=Link between the panel and game server %i
+
+[Socket]
+ListenStream=/run/zentrix-games/%i.sock
+SocketUser=$RUNAS
+SocketMode=0600
+
+[Install]
+WantedBy=sockets.target
+EOF
+cat > /etc/systemd/system/zentrix-game@.service <<EOF
+[Unit]
+Description=ZentrixHosting game server %i
+After=network-online.target zentrix-net.service
+Requires=zentrix-net.service
+PartOf=$SVC.service
+
+[Service]
+Type=simple
+User=zxgame%i
+Group=zxgame%i
+Environment=NODE_ENV=production ZENTRIX_AGENT=1 ZENTRIX_DATA=$GAMES/%i HOME=$GAMES/%i
+WorkingDirectory=$GAMES/%i
+ExecStart=$NODE_BIN $APP/src/agent.js
+# Give Minecraft time to save. Whatever else the server started is ended with it.
+KillMode=mixed
+TimeoutStopSec=150
+LimitNOFILE=65536
+UMask=0077
+# If memory runs out, end a game server rather than the panel.
+OOMScoreAdjust=500
+TasksMax=4096
+# It sees its own folder and Java, and none of the panel, the backups or the other servers.
+TemporaryFileSystem=/var/lib:ro /run:ro
+BindPaths=$GAMES/%i
+BindReadOnlyPaths=$DATA/java -/run/systemd/resolve
+ReadWritePaths=$GAMES/%i
+NoNewPrivileges=true
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=true
+ProtectProc=invisible
+PrivateTmp=true
+PrivateDevices=true
+PrivateIPC=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+LockPersonality=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+EOF
+cat > /etc/systemd/system/zentrix-net.service <<EOF
+[Unit]
+Description=Keep ZentrixHosting game servers out of the home network
+After=nftables.service ufw.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=true
+ExecStart=/bin/bash $APP/deploy/net.sh
+
+[Install]
+WantedBy=multi-user.target
+EOF
+cat > /etc/systemd/system/zentrix-wipe.path <<EOF
+[Unit]
+Description=Notice when a ZentrixHosting game server was deleted
+
+[Path]
+DirectoryNotEmpty=$DATA/wipe
+
+[Install]
+WantedBy=paths.target
+EOF
+cat > /etc/systemd/system/zentrix-wipe.service <<EOF
+[Unit]
+Description=Clean up after a deleted ZentrixHosting game server
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash $APP/deploy/wipe.sh
+EOF
 systemctl daemon-reload
+systemctl enable -q zentrix-net.service
+systemctl restart zentrix-net.service
+systemctl enable -q --now zentrix-wipe.path
+for n in $(seq 1 "$SLOTS"); do echo "zentrix-game@$n.socket"; done | xargs systemctl enable -q --now
 systemctl enable -q "$SVC"
 systemctl restart "$SVC"
 
@@ -124,12 +258,17 @@ if [ -n "$DOMAIN" ]; then
     curl -1sLf https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt > /etc/apt/sources.list.d/caddy-stable.list
     apt-get update -qq && apt-get install -y -qq caddy >/dev/null
   fi
+  usermod -aG "$RUNAS" caddy
+  # Caddy's control port has no password, and a malicious mod could use it to take over the website. So it is off.
   cat > /etc/caddy/Caddyfile <<EOF
+{
+	admin off
+}
 $DOMAIN {
-	reverse_proxy 127.0.0.1:$PORT
+	reverse_proxy unix/$SOCK
 }
 EOF
-  systemctl reload caddy || systemctl restart caddy
+  systemctl restart caddy
 fi
 
 if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
@@ -138,7 +277,7 @@ if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
   ufw allow 25565:25600/tcp >/dev/null
 fi
 
-sleep 2
+for _ in $(seq 1 20); do if [ -n "$SOCK" ]; then [ -S "$SOCK" ] && break; else curl -fs -o /dev/null "http://127.0.0.1:$PORT/api/state" && break; fi; sleep 0.5; done
 systemctl is-active -q "$SVC" || die "The panel did not start. See: journalctl -u $SVC -n 50"
 
 IP="$(hostname -I 2>/dev/null | awk '{print $1}')"

@@ -16,7 +16,7 @@ const pw = n => `dummy-Pw-${n}-x7`;
 let data, proc, ownerCookie, ip = 1;
 
 async function boot(dir) {
-  const p = spawn(process.execPath, [ENTRY], { env: { ...process.env, ZENTRIX_DATA: dir, ZENTRIX_PORT: PORT, ZENTRIX_HOST: '127.0.0.1' }, stdio: ['ignore', 'ignore', 'pipe'] });
+  const p = spawn(process.execPath, [ENTRY], { env: { ...process.env, ZENTRIX_DATA: dir, ZENTRIX_PORT: PORT, ZENTRIX_HOST: '127.0.0.1', ZENTRIX_TRUST_PROXY: '1' }, stdio: ['ignore', 'ignore', 'pipe'] });
   p.err = ''; p.stderr.on('data', d => { p.err += d; });
   for (let i = 0; i < 80 && p.exitCode === null; i++) { await wait(100); if (await fetch(B + '/api/state').then(() => 1, () => 0)) break; }
   return p;

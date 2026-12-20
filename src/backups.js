@@ -1,13 +1,13 @@
+/** Backups are written and kept by the panel, so a game server cannot read, change or delete them. */
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import { DIRS, logActivity } from './store.js';
-import { run, sleep, HttpError } from './util.js';
-import { serverDir, isRunning, command, stop, start, panelLog } from './servers.js';
+import { HttpError } from './util.js';
+import { isRunning, stop, start, panelLog, fetchStream, upload } from './games.js';
 import { notify } from './notify.js';
 
-// Git for Windows ships a GNU tar that reads C: as a remote host; use Windows' own tar there.
-const TAR = process.platform === 'win32' ? 'C:\\Windows\\System32\\tar.exe' : 'tar';
 const bdir = id => path.join(DIRS.backups, id);
 const busy = new Set();
 
@@ -29,32 +29,38 @@ export function file(s, name) {
 
 const stamp = () => { const d = new Date(), p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`; };
 
+const gb = n => (n / 1024 ** 3).toFixed(2) + ' GB';
+/** Keep some disk free: a server must not be able to fill up the panel's disk through its backups. */
+function checkSpace() {
+  const st = fs.statfsSync(DIRS.backups);
+  if (st.bavail * st.bsize < 3 * 1024 ** 3) throw new HttpError(409, 'Less than 3 GB of disk space is left. Delete old backups first.');
+}
+
 /** Make a .tar.gz of the server folder. kind: auto or manual (or a label). */
 export async function create(s, kind = 'manual') {
   if (busy.has(s.id)) throw new HttpError(409, 'A backup is already running for this server');
   busy.add(s.id);
   const name = `${kind}-${stamp()}`;
   const out = path.join(bdir(s.id), name + '.tar.gz');
-  await fsp.mkdir(bdir(s.id), { recursive: true });
-  const live = isRunning(s);
   try {
+    checkSpace();
+    await fsp.mkdir(bdir(s.id), { recursive: true });
     panelLog(s.id, `Backup ${name} started`);
-    if (live) { command(s, 'save-off'); command(s, 'save-all'); await sleep(5000); }
-    const ex = ['--exclude=./.zentrix', '--exclude=./logs', '--exclude=./crash-reports'];
-    if (s.backup?.includeMods === false) ex.push('--exclude=./mods', '--exclude=./libraries');
-    const code = await run(TAR, ['-czf', out, ...ex, '-C', serverDir(s.id), '.']);
-    // tar exits 1 when files changed while reading; the archive is still usable
-    if (code > 1) { await fsp.rm(out, { force: true }); throw new Error(`tar failed (exit code ${code})`); }
+    let n = 0;
+    await pipeline(await fetchStream(s, '/backup'), async function* (src) {
+      for await (const d of src) { if ((n += d.length) > 2 ** 28) { n = 0; checkSpace(); } yield d; }
+    }, fs.createWriteStream(out + '.part'));
+    await fsp.rename(out + '.part', out);
     const size = fs.statSync(out).size;
-    panelLog(s.id, `Backup ${name} finished (${(size / 1024 ** 3).toFixed(2)} GB)`);
+    panelLog(s.id, `Backup ${name} finished (${gb(size)})`);
     logActivity(`Backup of ${s.name} finished`, s.id);
-    notify('backup', `💾 Backup of ${s.name} finished (${(size / 1024 ** 3).toFixed(2)} GB)`);
+    notify('backup', `💾 Backup of ${s.name} finished (${gb(size)})`);
     prune(s);
     return name;
-  } finally {
-    if (live && isRunning(s)) command(s, 'save-on');
-    busy.delete(s.id);
-  }
+  } catch (e) {
+    await fsp.rm(out + '.part', { force: true });
+    throw e;
+  } finally { busy.delete(s.id); }
 }
 
 function prune(s) {
@@ -68,14 +74,12 @@ export async function restore(s, name) {
   const wasRunning = isRunning(s);
   if (wasRunning) await stop(s);
   await create(s, 'before-restore');
-  const dir = serverDir(s.id);
-  for (const n of await fsp.readdir(dir)) if (n !== '.zentrix') await fsp.rm(path.join(dir, n), { recursive: true, force: true });
-  const code = await run(TAR, ['-xzf', f, '-C', dir]);
-  if (code !== 0) throw new Error(`Restore failed (tar exit code ${code})`);
+  await upload(s, '/restore', fs.createReadStream(f));
   panelLog(s.id, `Restored backup ${name}`);
   logActivity(`${s.name} restored from ${name}`, s.id);
   if (wasRunning) await start(s);
 }
 
 export async function remove(s, name) { await fsp.rm(file(s, name), { force: true }); }
+export const removeAll = s => fsp.rm(bdir(s.id), { recursive: true, force: true });
 export const isBusy = s => busy.has(s.id);

@@ -7,7 +7,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import AdmZip from 'adm-zip';
 
-export const VERSION = '0.2.0';
+export const VERSION = '0.3.0';
 export const UA = `kappader4/zentrixhosting/${VERSION} (github.com/kappader4/zentrixhosting)`;
 
 export const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -39,7 +39,7 @@ export async function postJSON(url, body, opts = {}) {
 }
 
 /** Download url to dest. Verifies sha1 when given. */
-export async function download(url, dest, { headers, sha1, sha512 } = {}) {
+export async function download(url, dest, { headers, sha1, sha256, sha512 } = {}) {
   await fsp.mkdir(path.dirname(dest), { recursive: true });
   for (let i = 0; i < 3; i++) {
     const res = await request(url, { headers, timeout: 15 * 60000 });
@@ -47,6 +47,7 @@ export async function download(url, dest, { headers, sha1, sha512 } = {}) {
     const tmp = dest + '.part';
     await pipeline(Readable.fromWeb(res.body), fs.createWriteStream(tmp));
     if (sha1 && (await hashFile(tmp, 'sha1')) !== sha1.toLowerCase()) { await fsp.rm(tmp, { force: true }); continue; }
+    if (sha256 && (await hashFile(tmp, 'sha256')) !== sha256.toLowerCase()) { await fsp.rm(tmp, { force: true }); continue; }
     if (sha512 && !sha1 && (await hashFile(tmp, 'sha512')) !== sha512.toLowerCase()) { await fsp.rm(tmp, { force: true }); continue; }
     await fsp.rename(tmp, dest);
     return dest;

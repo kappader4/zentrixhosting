@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { db } from './store.js';
 import { getJSON, postJSON, HttpError } from './util.js';
+import { link } from './link.js';
 
 const API = 'https://api.curseforge.com/v1';
 const GAME = 432; // Minecraft
@@ -13,8 +14,13 @@ function headers() {
   if (!db.config.curseforgeKey) throw new HttpError(400, 'Add your CurseForge API key in Settings to use CurseForge');
   return { 'x-api-key': db.config.curseforgeKey, Accept: 'application/json' };
 }
-const get = path => getJSON(API + path, { headers: headers() }).then(r => r.data);
-const post = (path, body) => postJSON(API + path, body, { headers: headers() }).then(r => r.data);
+// Agents never get the API key. They ask the panel, which only does lookups.
+const get = path => link.ask ? link.ask('curseforge', { path }) : getJSON(API + path, { headers: headers() }).then(r => r.data);
+const post = (path, body) => link.ask ? link.ask('curseforge', { path, body }) : postJSON(API + path, body, { headers: headers() }).then(r => r.data);
+export function forAgent({ path, body } = {}) {
+  if (body ? !/^\/(mods|mods\/files|fingerprints\/432)$/.test(path) : !/^\/mods\/\d+\/files(\/\d+|\?[\w=&.%-]*)$/.test(path)) throw new HttpError(400, 'Not allowed');
+  return body ? post(path, body) : get(path);
+}
 
 export async function search({ kind = 'mod', q = '', mc = '', loader = '', offset = 0 }) {
   const lt = kind === 'plugin' ? null : LOADER_ID[loader];
@@ -81,9 +87,9 @@ export function fingerprint(path) {
 
 /** Match local files by fingerprint. Returns { fingerprint: { modId, file } }. */
 export async function identify(fps) {
-  if (!fps.length || !db.config.curseforgeKey) return {};
+  if (!fps.length || !hasKey()) return {};
   const r = await post(`/fingerprints/${GAME}`, { fingerprints: fps });
   return Object.fromEntries((r.exactMatches || []).map(x => [x.file.fileFingerprint, { modId: x.id, file: mapFile(x.file) }]));
 }
 
-export const hasKey = () => !!db.config.curseforgeKey;
+export const hasKey = () => link.ask ? link.curseforge : !!db.config.curseforgeKey;

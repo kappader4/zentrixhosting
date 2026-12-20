@@ -1,0 +1,17 @@
+name: Test
+on: push
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci
+      - run: npm test
+      - name: Install, update and attack it on real Ubuntu
+        run: sudo -E env "PATH=$PATH" node test/ubuntu/run.mjs

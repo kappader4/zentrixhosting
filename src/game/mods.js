@@ -1,11 +1,11 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
-import { persist } from './store.js';
-import { download, hashFile, HttpError, safeJoin } from './util.js';
-import * as mr from './modrinth.js';
-import * as cf from './curseforge.js';
-import { serverDir } from './servers.js';
+import { persist } from '../store.js';
+import { download, hashFile, HttpError, safeJoin } from '../util.js';
+import * as mr from '../modrinth.js';
+import * as cf from '../curseforge.js';
+import { serverDir } from './process.js';
 
 /** Folder that holds add-ons for this server: plugins for Paper, mods for mod loaders. */
 export function addonDir(s) {

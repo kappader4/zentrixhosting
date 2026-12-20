@@ -69,19 +69,22 @@ Some mod authors block downloads through other apps. The panel never works aroun
 | What | Where |
 | --- | --- |
 | Panel code | `/opt/zentrixhosting` |
-| Servers, worlds, settings, users | `/var/lib/zentrixhosting` |
+| Servers and worlds, one folder per Linux user | `/var/lib/zentrixhosting-games` |
+| Settings and users | `/var/lib/zentrixhosting` |
 | Backups | `/var/lib/zentrixhosting/backups` |
 | Java runtimes | `/var/lib/zentrixhosting/java` |
 | Service settings | `/etc/zentrixhosting.env` |
-| Logs | `journalctl -u zentrixhosting -f` |
+| Logs | `journalctl -u zentrixhosting -u 'zentrix-game@*' -f` |
 
 ## Security notes
 
 - The register page only creates a request. Nobody gets in until the owner approves them, and you can turn the page off in **Settings → Security**.
 - Sign-in, registration and two-factor codes are rate limited. Passwords are stored as scrypt hashes and session tokens as SHA-256 hashes.
-- **Game servers and the panel share one Linux user.** A malicious mod, plugin or modpack could read or change the panel's files, including its accounts. Only install mods from sources you trust.
-- Servers run as the unprivileged `zentrix` user, and the panel code is read-only for it.
-- **Admins can run code on the machine**, because mods, plugins and JVM flags are code. Only give Admin to people you trust. Moderators and Players cannot.
+- **Every game server runs as its own Linux user**, locked in with systemd. A malicious mod, plugin or modpack cannot read the panel's accounts, the CurseForge key, the backups or the other servers. The panel treats everything a game server sends as untrusted.
+- **Game servers cannot open connections to your home network** or to other programs on the same machine, only to the internet (over IPv4). Players can still join from both. A plugin that needs a database on this machine or on your network will not work.
+- **A malicious mod can still do harm inside its own server**: damage its world, use your internet connection, or use up CPU, memory and disk. Only install mods from sources you trust, and keep backups.
+- **Admins can run code inside the servers they manage**, because mods, plugins and JVM flags are code. Only give Admin to people you trust.
+- With `--domain`, the panel has no open port of its own. Only Caddy reaches it, and Caddy's control port is off.
 - Without `--domain`, the panel uses plain HTTP. That is fine on your home network. Do not forward port 8080 to the internet; use `--domain` for HTTPS, or Tailscale, if you want to reach the panel from outside.
 
 ## Development

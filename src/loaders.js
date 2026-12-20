@@ -60,7 +60,7 @@ async function paperJar(mc, dest) {
   try {
     const b = await getJSON(`https://fill.papermc.io/v3/projects/paper/versions/${mc}/builds/latest`);
     const d = b.downloads['server:default'];
-    await download(d.url, dest);
+    await download(d.url, dest, { sha256: d.checksums?.sha256 });
   } catch {
     const v2 = `https://api.papermc.io/v2/projects/paper/versions/${mc}`;
     const builds = (await getJSON(v2 + '/builds')).builds;

@@ -1,6 +1,6 @@
 import { db, persist } from './store.js';
 import { sleep, HttpError, id as newId } from './util.js';
-import { rt, isRunning, command, start, stop, restart, panelLog } from './servers.js';
+import { rt, isRunning, command, start, stop, restart, panelLog } from './games.js';
 import * as backups from './backups.js';
 
 export const ACTIONS = ['restart', 'backup', 'stop', 'start', 'command'];
@@ -37,9 +37,9 @@ function due(x, s, now) {
 
 async function warn(s, what) {
   if (!isRunning(s) || !rt(s.id).players.size) return;
-  command(s, `say The server will ${what} in 5 minutes`);
+  await command(s, `say The server will ${what} in 5 minutes`);
   await sleep(4 * 60e3);
-  if (isRunning(s)) command(s, `say The server will ${what} in 1 minute`);
+  if (isRunning(s)) await command(s, `say The server will ${what} in 1 minute`);
   await sleep(60e3);
 }
 
@@ -49,7 +49,7 @@ export async function runAction(s, x) {
   if (x.action === 'stop') { if (x.warn && x.when !== 'empty') await warn(s, 'stop'); await stop(s); }
   if (x.action === 'start') await start(s);
   if (x.action === 'backup') await backups.create(s, 'auto');
-  if (x.action === 'command' && isRunning(s)) command(s, x.command);
+  if (x.action === 'command' && isRunning(s)) await command(s, x.command);
 }
 
 const running = new Set();
