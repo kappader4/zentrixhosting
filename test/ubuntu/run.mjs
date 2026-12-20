@@ -36,7 +36,6 @@ function call(method, url, body, type = 'application/json') {
 const good = async (...a) => { const r = await call(...a); assert.equal(r.s, 200, `${a[0]} ${a[1]}: ${JSON.stringify(r.d).slice(0, 300)}`); return r.d; };
 const status = async id => (await good('GET', `/api/servers/${id}`)).status;
 const power = async (id, a, want) => { await good('POST', `/api/servers/${id}/power`, { action: a }); await until(`${a} ${want}`, async () => await status(id) === want); };
-const gateway = quiet("ip -4 route show default | awk '{ print $3; exit }'");
 const lan = Object.values(os.networkInterfaces()).flat().find(i => i.family === 'IPv4' && !i.internal).address;
 
 /** Start the bad server and collect what its attack could reach. */
@@ -113,7 +112,11 @@ async function main() {
 
   console.log('--- limits');
   const asPanel = c => quiet(`runuser -u zentrix -- ${c} && echo open || echo closed`).split('\n').at(-1);
-  check('the panel cannot reach the home network', asPanel(`curl -s -m 3 -o /dev/null --interface $(ip -o route get ${gateway} | grep -oP 'dev \\K\\S+') http://${gateway}:80/`) === 'closed');
+  // a pretend computer at home, on a network of its own
+  sh('ip netns add home && ip link add zx0 type veth peer name zx1 netns home && ip addr add 10.99.0.1/24 dev zx0 && ip link set zx0 up && ip -n home addr add 10.99.0.2/24 dev zx1 && ip -n home link set zx1 up && ip -n home link set lo up && (setsid ip netns exec home python3 -m http.server 80 >/dev/null 2>&1 &) ; sleep 3');
+  check('the pretend home computer answers others', quiet('curl -s -m 5 -o /dev/null http://10.99.0.2/ && echo open') === 'open');
+  check('the panel cannot reach the home computer', asPanel('curl -s -m 5 -o /dev/null http://10.99.0.2/') === 'closed');
+  check('a game server cannot reach the home computer', quiet('runuser -u zxgame1 -- curl -s -m 5 -o /dev/null http://10.99.0.2/ && echo open || echo closed').split('\n').at(-1) === 'closed');
   check('the panel still reaches the internet', asPanel('curl -s -m 10 -o /dev/null https://api.modrinth.com/') === 'open');
   check('game servers share limited memory', /^\d+$/.test(quiet('systemctl show -P MemoryMax zentrixgames.slice')) && quiet('systemctl show -P Slice zentrix-game@1.service') === 'zentrixgames.slice');
   const free = +quiet(`df --output=avail -B1 ${GAMES} | tail -1`);
